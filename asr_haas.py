@@ -14,21 +14,21 @@ import numpy as np
 
 log = logging.getLogger("LiveTranslate.ASR.Haas")
 
-use_crispasr = True # True / False
+use_crispasr = False # True / False
 if(use_crispasr):
     _BIN_FOLDER         = Path(__file__).resolve().parent / "crispasr"
     _BIN_EXE            = "crispasr.exe"
     _BIN_GITHUB_API     = "https://api.github.com/repos/CrispStrobe/CrispASR/releases/latest"
     _BIN_GITHUB_PATTERN = "crispasr-windows-x86_64-vulkan.zip"
     _DEFAULT_BACKEND    = "haas" # haas / parakeet / ...
-    _DEFAULT_MODEL      = "auto" # auto / parakeet-tdt_ctc-0.6b-ja-dialogue.gguf / ...
+    _DEFAULT_MODEL      = "auto" # auto / parakeet-tdt_ctc-0.6b-ja.gguf / ...
     _DEFAULT_DIARIZE    = "pyannote" # foxnose / pyannote / sortformer / ...
 else:
     _BIN_FOLDER         = Path(__file__).resolve().parent / "speech.cpp"
     _BIN_EXE            = "speech.exe"
     _BIN_GITHUB_API     = "https://api.github.com/repos/nyosegawa/speech.cpp/releases/latest"
     _BIN_GITHUB_PATTERN = "-windows-x64-vulkan.zip"
-    _DEFAULT_MODEL      = "haas-ja-v1.0" # haas-ja-v1.0 / qwen3-asr-1.7b:q4_k / ...
+    _DEFAULT_MODEL      = "haas-ja-v1.0:q8_0" # haas-ja-v1.0:q8_0 / parakeet-tdt_ctc-0.6b-ja:q8_0 / ...
     _DEFAULT_DIARIZE    = "nemotron-3-diarization"
 
 _DEFAULT_PORT = 8766
@@ -163,7 +163,6 @@ class HaasASREngine:
                 "127.0.0.1",
                 "--port",
                 str(_DEFAULT_PORT),
-                # "--frequency-penalty", "0.2",
             ]
             if self._diarize:
                 serve_args += ["--diarize",
