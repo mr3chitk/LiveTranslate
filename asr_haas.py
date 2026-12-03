@@ -1,6 +1,7 @@
 import io
 import json
 import logging
+import os
 import shutil
 import subprocess
 import tempfile
@@ -21,14 +22,15 @@ if(use_crispasr):
     _BIN_GITHUB_API     = "https://api.github.com/repos/CrispStrobe/CrispASR/releases/latest"
     _BIN_GITHUB_PATTERN = "crispasr-windows-x86_64-vulkan.zip"
     _DEFAULT_BACKEND    = "haas" # haas / parakeet / ...
-    _DEFAULT_MODEL      = "auto" # auto / parakeet-tdt_ctc-0.6b-ja.gguf / ...
+    _DEFAULT_MODEL      = "auto" # auto / parakeet-tdt-0.6b-ja-q8_0.gguf / ...
     _DEFAULT_DIARIZE    = "pyannote" # foxnose / pyannote / sortformer / ...
+    _STABLE_ENV         = True
 else:
     _BIN_FOLDER         = Path(__file__).resolve().parent / "speech.cpp"
     _BIN_EXE            = "speech.exe"
     _BIN_GITHUB_API     = "https://api.github.com/repos/nyosegawa/speech.cpp/releases/latest"
     _BIN_GITHUB_PATTERN = "-windows-x64-vulkan.zip"
-    _DEFAULT_MODEL      = "haas-ja-v1.0:q8_0" # haas-ja-v1.0:q8_0 / parakeet-tdt_ctc-0.6b-ja:q8_0 / ...
+    _DEFAULT_MODEL      = "haas-ja-v1.0:q8_0" # haas-ja-v1.0 / parakeet-tdt_ctc-0.6b-ja / parakeet-tdt_ctc-0.6b-ja-dialogue /...
     _DEFAULT_DIARIZE    = "nemotron-3-diarization"
 
 _DEFAULT_PORT = 8766
@@ -137,6 +139,7 @@ class HaasASREngine:
 
     def _start_backend(self):
         exe = _ensure_haas_bin()
+        env = os.environ.copy()
         log.info(f"Starting backend: {exe}")
         if _BIN_EXE == "speech.exe":
             serve_args = [
@@ -152,6 +155,9 @@ class HaasASREngine:
                 serve_args += ["silero-vad", str(_DEFAULT_DIARIZE)]
                 log.info(f"Speaker diarization: {_DEFAULT_DIARIZE}.")
         elif _BIN_EXE == "crispasr.exe":
+            if _STABLE_ENV:
+                # disable unstable gap fill to stabilize decoding outputs
+                env["CRISPASR_GAP_FILL"] = "0"
             serve_args = [
                 str(exe),
                 "--server",
@@ -176,6 +182,7 @@ class HaasASREngine:
             serve_args,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=env,
         )
         self._wait_ready()
 
