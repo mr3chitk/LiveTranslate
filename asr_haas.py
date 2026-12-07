@@ -170,6 +170,8 @@ class HaasASREngine:
                 "--port",
                 str(_DEFAULT_PORT),
             ]
+            if _STABLE_ENV:
+                serve_args += ["--frequency-penalty", "0.2"] # needed for cohere_v2, i saw some loops
             if self._diarize:
                 serve_args += ["--diarize",
                                "--diarize-method", str(_DEFAULT_DIARIZE),
