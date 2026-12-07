@@ -15,13 +15,13 @@ import numpy as np
 
 log = logging.getLogger("LiveTranslate.ASR.Haas")
 
-use_crispasr = False # True / False
+use_crispasr = True # True / False
 if(use_crispasr):
     _BIN_FOLDER         = Path(__file__).resolve().parent / "crispasr"
     _BIN_EXE            = "crispasr.exe"
     _BIN_GITHUB_API     = "https://api.github.com/repos/CrispStrobe/CrispASR/releases/latest"
     _BIN_GITHUB_PATTERN = "crispasr-windows-x86_64-vulkan.zip"
-    _DEFAULT_BACKEND    = "haas" # haas / parakeet / ...
+    _DEFAULT_BACKEND    = "cohere_v2" # cohere_v2/  haas / parakeet / ...
     _DEFAULT_MODEL      = "auto" # auto / parakeet-tdt-0.6b-ja-q8_0.gguf / ...
     _DEFAULT_DIARIZE    = "pyannote" # foxnose / pyannote / sortformer / ...
     _STABLE_ENV         = True
