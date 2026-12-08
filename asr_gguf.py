@@ -15,7 +15,7 @@ import numpy as np
 
 log = logging.getLogger("LiveTranslate.ASR.GGUF")
 
-use_crispasr = True # True / False
+use_crispasr = False # True / False
 if(use_crispasr):
     _BIN_FOLDER         = Path(__file__).resolve().parent / "crispasr"
     _BIN_EXE            = "crispasr.exe"
@@ -30,7 +30,7 @@ else:
     _BIN_EXE            = "speech.exe"
     _BIN_GITHUB_API     = "https://api.github.com/repos/nyosegawa/speech.cpp/releases/latest"
     _BIN_GITHUB_PATTERN = "-windows-x64-vulkan.zip"
-    _DEFAULT_MODEL      = "haas-ja-v1.0:q8_0" # haas-ja-v1.0 / parakeet-tdt_ctc-0.6b-ja / parakeet-tdt_ctc-0.6b-ja-dialogue /...
+    _DEFAULT_MODEL      = "cohere-transcribe-2.0" # haas-ja-v1.0 / parakeet-tdt_ctc-0.6b-ja / parakeet-tdt_ctc-0.6b-ja-dialogue /...
     _DEFAULT_DIARIZE    = "nemotron-3-diarization"
 
 _DEFAULT_PORT = 8766
