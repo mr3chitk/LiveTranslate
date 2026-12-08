@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 import httpx
 import numpy as np
 
-log = logging.getLogger("LiveTranslate.ASR.Haas")
+log = logging.getLogger("LiveTranslate.ASR.GGUF")
 
 use_crispasr = True # True / False
 if(use_crispasr):
@@ -37,7 +37,7 @@ _DEFAULT_PORT = 8766
 _DEFAULT_URL = f"http://127.0.0.1:{_DEFAULT_PORT}"
 
 
-def _ensure_haas_bin(force_dl: bool = False) -> Path:
+def _ensure_gguf_bin(force_dl: bool = False) -> Path:
     """Make sure the selected backend binaries exist.
     """
     exe = _BIN_FOLDER / _BIN_EXE
@@ -45,7 +45,7 @@ def _ensure_haas_bin(force_dl: bool = False) -> Path:
         return exe
 
     _BIN_FOLDER.mkdir(parents=True, exist_ok=True)
-    log.info(f"Haas: downloading latest release into {_BIN_FOLDER}")
+    log.info(f"GGUF: downloading latest release into {_BIN_FOLDER}")
 
     tmp_dir = None
     try:
@@ -54,7 +54,7 @@ def _ensure_haas_bin(force_dl: bool = False) -> Path:
         apply_cache_env()
         import urllib.request
 
-        tmp_dir = tempfile.mkdtemp(prefix="haas-bin-dl-")
+        tmp_dir = tempfile.mkdtemp(prefix="gguf-bin-dl-")
         zip_path = Path(tmp_dir) / "release.zip"
 
         # Fetch the release asset URL (skips the JSON body).
@@ -118,7 +118,7 @@ def _ensure_haas_bin(force_dl: bool = False) -> Path:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-class HaasASREngine:
+class GGUFEngine:
     def __init__(
         self,
         timeout=15.0,
@@ -138,7 +138,7 @@ class HaasASREngine:
         self._start_backend()
 
     def _start_backend(self):
-        exe = _ensure_haas_bin()
+        exe = _ensure_gguf_bin()
         env = os.environ.copy()
         log.info(f"Starting backend: {exe}")
         if _BIN_EXE == "speech.exe":
@@ -193,18 +193,18 @@ class HaasASREngine:
         while time.monotonic() < deadline:
             if self._proc.poll() is not None:
                 raise ConnectionError(
-                    "Haas backend exited during startup "
+                    "GGUF backend exited during startup "
                     f"(code={self._proc.returncode})"
                 )
             try:
                 r = self._client.get(self._health_url, timeout=2.0)
                 if r.status_code == 200:
-                    log.info("Haas backend is ready")
+                    log.info("GGUF backend is ready")
                     return
             except Exception:
                 time.sleep(1.0)
         raise ConnectionError(
-            f"Haas backend did not become ready at {self._health_url} within "
+            f"GGUF backend did not become ready at {self._health_url} within "
             f"{timeout:g}s"
         )
 
@@ -234,17 +234,17 @@ class HaasASREngine:
     def set_language(self, language: str):
         old = self.language
         self.language = language if language != "auto" else None
-        log.info(f"Haas ASR language: {old} -> {self.language}")
+        log.info(f"GGUF ASR language: {old} -> {self.language}")
 
     def to_device(self, device: str):
         # The backend handles device management.
-        log.info(f"Haas ASR ignores device change (backend-side): {device}")
+        log.info(f"GGUF ASR ignores device change (backend-side): {device}")
         return True
 
     def unload(self):
         if self._proc is not None and self._proc.poll() is None:
             try:
-                log.info("Stopping haas backend")
+                log.info("Stopping GGUF backend")
                 self._proc.terminate()
                 self._proc.wait(timeout=5)
             except Exception:
@@ -254,14 +254,14 @@ class HaasASREngine:
                     pass
         self._proc = None
         self._client.close()
-        log.info("Haas backend connection closed")
+        log.info("GGUF backend connection closed")
 
     def reload_speech(self):
         """Force-redownload and restart the backend (update flow).
         """
         self.unload()
-        log.info("Haas: force re-download binaries for update")
-        _ensure_haas_bin(force_dl=True)
+        log.info("GGUF: force re-download binaries for update")
+        _ensure_gguf_bin(force_dl=True)
         self._client = httpx.Client(
             timeout=httpx.Timeout(30.0, connect=5.0), trust_env=False
         )
@@ -303,7 +303,7 @@ class HaasASREngine:
             r.raise_for_status()
             data = r.json()
         except Exception as e:
-            log.error(f"Haas ASR request failed: {e}")
+            log.error(f"GGUF ASR request failed: {e}")
             return None
 
         turns = data.get("segments")
@@ -326,7 +326,7 @@ class HaasASREngine:
             text = " ".join(p for p in parts if p).strip()
             if not text:
                 return None
-            log.debug(f"Haas ASR diarized -> {labels}")
+            log.debug(f"GGUF ASR diarized -> {labels}")
         else:
             text = (data.get("text") or "").strip()
             if not text:
@@ -334,7 +334,7 @@ class HaasASREngine:
             detected_lang = (
                 data.get("language") or data.get("detected_language") or self.language or "ja"
             )
-            log.debug(f"Haas ASR -> {text[:60]} ({detected_lang})")
+            log.debug(f"GGUF ASR -> {text[:60]} ({detected_lang})")
             return {
                 "text": text,
                 "language": detected_lang,
@@ -344,7 +344,7 @@ class HaasASREngine:
         # When the backend returns only diarized segments without a top-level
         # language, keep the language the client was asked to use.
         detected_lang = self.language or "ja"
-        log.debug(f"Haas ASR -> {text[:60]} ({detected_lang})")
+        log.debug(f"GGUF ASR -> {text[:60]} ({detected_lang})")
         return {
             "text": text,
             "language": detected_lang,

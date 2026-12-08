@@ -9,8 +9,8 @@ audio:
   chunk_duration: 0.025
 
 asr:
-  # ASR engine: whisper, funasr, anime-whisper, haas
-  asr_engine: "haas"
+  # ASR engine: whisper, funasr, anime-whisper, gguf
+  asr_engine: "gguf"
   # Model size: tiny, base, small, medium, large-v3
   model_size: "large-v3"
   # FunASR model: sensevoice-small, funasr-nano-2512, funasr-mlt-nano-2512
@@ -37,8 +37,8 @@ asr:
   init_prompt: ""
   # artifacts (aka skip list, comma-seperated)
   artifacts: ""
-  # haas speaker diarization: NOTE: speech.cpp backend requires a silero-vad pass which will affect accuracy, use crispasr backend
-  haas_diarize: false
+  # gguf speaker diarization: NOTE: speech.cpp backend requires a silero-vad pass which will affect accuracy, use crispasr backend
+  gguf_diarize: false
 translation:
   # OpenAI-compatible API settings
   api_base: "http://127.0.0.1:1234/v1"

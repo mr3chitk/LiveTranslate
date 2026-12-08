@@ -219,7 +219,7 @@ class ControlPanel(QWidget):
                 f"[{t('asr_fast')}] FunASR",
                 "Anime-Whisper (ja, anime/galgame)",
                 "Remote Whisper (remote GPU server)",
-                "Haas ASR (ja, GPU)",
+                "GGUF ASR",
             ]
         )
         engine_map_idx = {
@@ -227,7 +227,7 @@ class ControlPanel(QWidget):
             "funasr": 1,
             "anime-whisper": 2,
             "remote-whisper": 3,
-            "haas": 4,
+            "gguf": 4,
         }
         engine_idx = engine_map_idx.get(s.get("asr_engine"), 0)
         self._asr_engine.setCurrentIndex(engine_idx)
@@ -423,17 +423,17 @@ class ControlPanel(QWidget):
         layout.addWidget(self._remote_group)
         self._remote_group.setVisible(engine_idx == 3)
 
-        # Haas ASR — download button only visible when engine is Haas
-        self._haas_group = QGroupBox("Haas ASR")
-        haas_layout = QHBoxLayout(self._haas_group)
-        self._haas_dl_btn = QPushButton(t("haas_download_btn"))
-        self._haas_dl_btn.clicked.connect(self._download_haas)
-        haas_layout.addWidget(self._haas_dl_btn)
-        self._haas_status = QLabel("")
-        self._haas_status.setStyleSheet("color: #888; font-size: 11px;")
-        haas_layout.addWidget(self._haas_status)
-        layout.addWidget(self._haas_group)
-        self._haas_group.setVisible(engine_idx == 4)
+        # GGUF ASR — download button only visible when engine is GGUF
+        self._gguf_group = QGroupBox("GGUF ASR")
+        gguf_layout = QHBoxLayout(self._gguf_group)
+        self._gguf_dl_btn = QPushButton(t("gguf_download_btn"))
+        self._gguf_dl_btn.clicked.connect(self._download_gguf)
+        gguf_layout.addWidget(self._gguf_dl_btn)
+        self._gguf_status = QLabel("")
+        self._gguf_status.setStyleSheet("color: #888; font-size: 11px;")
+        gguf_layout.addWidget(self._gguf_status)
+        layout.addWidget(self._gguf_group)
+        self._gguf_group.setVisible(engine_idx == 4)
 
         mode_group = QGroupBox(t("group_vad_mode"))
         mode_layout = QVBoxLayout(mode_group)
@@ -1148,8 +1148,8 @@ class ControlPanel(QWidget):
             self._sensevoice_pad_seconds.setVisible(show_funasr_pad)
         if hasattr(self, "_remote_group"):
             self._remote_group.setVisible(index == 3)
-        if hasattr(self, "_haas_group"):
-            self._haas_group.setVisible(index == 4)
+        if hasattr(self, "_gguf_group"):
+            self._gguf_group.setVisible(index == 4)
         # Resize window to fit content after whisper group visibility change
         QTimer.singleShot(0, self._fit_height)
 
@@ -1252,36 +1252,36 @@ class ControlPanel(QWidget):
             # Switch to Whisper engine with the downloaded size
             self._auto_save()
 
-    def _download_haas(self):
-        from asr_haas import HaasASREngine
+    def _download_gguf(self):
+        from asr_gguf import GGUFEngine
 
         engine = getattr(self._app, "_asr", None) if self._app else None
-        if isinstance(engine, HaasASREngine):
-            self._haas_dl_btn.setEnabled(False)
+        if isinstance(engine, GGUFEngine):
+            self._gguf_dl_btn.setEnabled(False)
             try:
-                self._haas_status.setText(t("haas_downloading"))
+                self._gguf_status.setText(t("gguf_downloading"))
                 engine.reload_speech()
-                self._haas_status.setText(t("haas_downloaded"))
+                self._gguf_status.setText(t("gguf_downloaded"))
             except Exception as e:
-                self._haas_status.setText(
-                    f"Haas re-download failed: {e}"
+                self._gguf_status.setText(
+                    f"GGUF re-download failed: {e}"
                 )
             finally:
-                self._haas_dl_btn.setEnabled(True)
+                self._gguf_dl_btn.setEnabled(True)
             return
 
-        # No running engine (or a non-haas one): just fetch the binary.
-        from asr_haas import _ensure_haas_bin
+        # No running engine (or a non-gguf one): just fetch the binary.
+        from asr_gguf import _ensure_gguf_bin
 
-        self._haas_dl_btn.setEnabled(False)
+        self._gguf_dl_btn.setEnabled(False)
         try:
-            self._haas_status.setText(t("haas_downloading"))
-            _ensure_haas_bin(True)
-            self._haas_status.setText(t("haas_downloaded"))
+            self._gguf_status.setText(t("gguf_downloading"))
+            _ensure_gguf_bin(True)
+            self._gguf_status.setText(t("gguf_downloaded"))
         except Exception:
-            self._haas_status.setText("Haas download failed")
+            self._gguf_status.setText("GGUF download failed")
         finally:
-            self._haas_dl_btn.setEnabled(True)
+            self._gguf_dl_btn.setEnabled(True)
 
     # ── Model Management ──
 
@@ -1494,7 +1494,7 @@ class ControlPanel(QWidget):
             1: "funasr",
             2: "anime-whisper",
             3: "remote-whisper",
-            4: "haas",
+            4: "gguf",
         }
         self._current_settings["asr_engine"] = engine_map.get(
             self._asr_engine.currentIndex(), "whisper"
