@@ -15,7 +15,7 @@ import numpy as np
 
 log = logging.getLogger("LiveTranslate.ASR.GGUF")
 
-use_crispasr = False # True / False
+use_crispasr = True # True / False
 if(use_crispasr):
     _BIN_FOLDER         = Path(__file__).resolve().parent / "crispasr"
     _BIN_EXE            = "crispasr.exe"
