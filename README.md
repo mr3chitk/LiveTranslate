@@ -8,8 +8,8 @@
 - Better configs (no sloppy subtitle y axis, int8 by default, no fallback temps, no_repeat_ngram_size=5...)
   - no_repeat_ngram_size=5 is optional since the accuracy gain is a 50:50. It's default because it likely pairs well with the translator.
 - model_custom_download.bat for faster CT2 model downloading 
-- Recommended models are haas-ja-v1.0 (no english), parakeet-tdt_ctc-0.6b-ja (mixed english), [parakeet](https://huggingface.co/dena-ai/parakeet-tdt_ctc-0.6b-ja-dialogue) (mixed english, strict). Configs are in asr_gguf.py.
-- Recommended translator is HyMT3/plamo-3 > any a4b/a3b MOE > Gemma4/Nemotron e4b. If you have low prefill, reduce context_window to 0.
+- Recommended model is cohere_v2. Configs are in asr_gguf.py.
+- Recommended translator is any 30b MOE,plamo-3,HyMT3,Nemotron e4b. If you have low prefill, reduce context_window to 0.
 
 # LiveTranslate
 
