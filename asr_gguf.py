@@ -351,9 +351,11 @@ class GGUFEngine:
             "language_name": detected_lang,
         }
 
-    def limit_repeated_substrings(self, text: str) -> str:
+    def limit_repeated_substrings(self, text: str, trigger_len: int = 256) -> str:
         """Temporarily dedupe cohere_v2"""
-        if((use_crispasr and _DEFAULT_BACKEND != "cohere_v2") or (not use_crispasr and _DEFAULT_MODEL.find("cohere-transcribe-2.0") < 0)): 
+        if(len(text) < trigger_len): return text
+        if((use_crispasr and _DEFAULT_BACKEND != "cohere_v2") or \
+           (not use_crispasr and _DEFAULT_MODEL.find("cohere-transcribe-2.0") < 0)): 
             return text
         result = []
         i = 0
