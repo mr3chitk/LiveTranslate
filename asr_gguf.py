@@ -332,7 +332,7 @@ class GGUFEngine:
             if not text:
                 return None
             detected_lang = (
-                data.get("language") or data.get("detected_language") or self.language or "ja"
+                data.get("language") or data.get("detected_language") or self.language or "auto"
             )
             log.debug(f"GGUF ASR -> {text[:60]} ({detected_lang})")
             return {
@@ -343,7 +343,7 @@ class GGUFEngine:
 
         # When the backend returns only diarized segments without a top-level
         # language, keep the language the client was asked to use.
-        detected_lang = self.language or "ja"
+        detected_lang = self.language or "auto"
         log.debug(f"GGUF ASR -> {text[:60]} ({detected_lang})")
         return {
             "text": self.limit_repeated_substrings(text),
