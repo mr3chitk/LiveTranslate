@@ -170,8 +170,6 @@ class GGUFEngine:
                 "--port",
                 str(_DEFAULT_PORT),
             ]
-            if _STABLE_ENV and _DEFAULT_BACKEND == "cohere_v2":
-                serve_args += ["--frequency-penalty", "0.2"] # needed for cohere_v2, i saw some loops
             if self._diarize:
                 serve_args += ["--diarize",
                                "--diarize-method", str(_DEFAULT_DIARIZE),
