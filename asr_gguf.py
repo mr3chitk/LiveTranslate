@@ -155,7 +155,7 @@ class GGUFEngine:
                 serve_args += ["silero-vad", str(_DEFAULT_DIARIZE)]
                 log.info(f"Speaker diarization: {_DEFAULT_DIARIZE}.")
         elif _BIN_EXE == "crispasr.exe":
-            if _STABLE_ENV:
+            if _STABLE_ENV and _DEFAULT_BACKEND == "parakeet":
                 # disable unstable gap fill to stabilize decoding outputs
                 env["CRISPASR_GAP_FILL"] = "0"
             serve_args = [
@@ -170,7 +170,7 @@ class GGUFEngine:
                 "--port",
                 str(_DEFAULT_PORT),
             ]
-            if _STABLE_ENV:
+            if _STABLE_ENV and _DEFAULT_BACKEND == "cohere_v2":
                 serve_args += ["--frequency-penalty", "0.2"] # needed for cohere_v2, i saw some loops
             if self._diarize:
                 serve_args += ["--diarize",
@@ -284,19 +284,22 @@ class GGUFEngine:
         # Use diarized_json when diarization is enabled so per-speaker turns are
         # returned; fall back to plain json otherwise. `chunking_strategy` is
         # required by the backend whenever `response_format=diarized_json`.
-        if self._diarize:
-            if _BIN_EXE == "speech.exe":
+        if _BIN_EXE == "speech.exe":
+            if self._diarize:
                 payload["response_format"] = "diarized_json"
                 payload["chunking_strategy"] = "auto"
-            elif _BIN_EXE == "crispasr.exe":
+            else:
+                payload["response_format"] = "json"
+        elif _BIN_EXE == "crispasr.exe":
+            if self._diarize:
                 payload["response_format"] = "diarized_json"
                 payload["diarize"] = "true"
                 payload["diarize_method"] = str(_DEFAULT_DIARIZE)
                 payload["diarize_embedder"] = "auto"
             else:
-                raise RuntimeError(f"Unsupported _BIN_EXE: {_BIN_EXE}")
+                payload["response_format"] = "json"
         else:
-            payload["response_format"] = "json"
+            raise RuntimeError(f"Unsupported _BIN_EXE: {_BIN_EXE}")
 
         try:
             r = self._client.post(self._url, files=payload)
@@ -307,7 +310,6 @@ class GGUFEngine:
             return None
 
         turns = data.get("segments")
-        # print(data)
         if turns:
             # `segments` is a list of per-speaker turns, each with a dominant
             # `speaker` label (A, B, ...) and its `text`. Concatenate them into a
@@ -336,7 +338,7 @@ class GGUFEngine:
             )
             log.debug(f"GGUF ASR -> {text[:60]} ({detected_lang})")
             return {
-                "text": text,
+                "text": self.limit_repeated_substrings(text),
                 "language": detected_lang,
                 "language_name": detected_lang,
             }
@@ -346,11 +348,33 @@ class GGUFEngine:
         detected_lang = self.language or "ja"
         log.debug(f"GGUF ASR -> {text[:60]} ({detected_lang})")
         return {
-            "text": text,
+            "text": self.limit_repeated_substrings(text),
             "language": detected_lang,
             "language_name": detected_lang,
         }
 
+    def limit_repeated_substrings(self, text: str) -> str:
+        """Temporarily dedupe cohere_v2"""
+        if((use_crispasr and _DEFAULT_BACKEND != "cohere_v2") or (not use_crispasr and _DEFAULT_MODEL.find("cohere-transcribe-2.0") < 0)): 
+            return text
+        result = []
+        i = 0
+        n = len(text)
+        while i < n:
+            for size in range(1, (n - i) // 3 + 1):
+                unit = text[i:i + size]
+                # Need at least 3 consecutive copies to reduce anything.
+                if text.startswith(unit, i + size) and text.startswith(unit, i + 2 * size):
+                    count = 3
+                    while text.startswith(unit, i + count * size):
+                        count += 1
+                    result.append(unit * 2)
+                    i += count * size
+                    break
+            else:
+                result.append(text[i])
+                i += 1
+        return "".join(result)
 
 def _encode_pcm_wav(pcm: np.ndarray) -> bytes:
     """Encode int16 PCM to a minimal WAV container in memory."""
