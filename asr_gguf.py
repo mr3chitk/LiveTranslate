@@ -351,7 +351,8 @@ class GGUFEngine:
             "language_name": detected_lang,
         }
 
-    def limit_repeated_substrings(self, text: str, trigger_len: int = 256) -> str:
+    def limit_repeated_substrings(self, text: str, trigger_len: int = 256, 
+                                  substr_cap_len: int = 64) -> str:
         """Temporarily dedupe cohere_v2"""
         if(len(text) < trigger_len): return text
         if((use_crispasr and _DEFAULT_BACKEND != "cohere_v2") or \
@@ -361,7 +362,7 @@ class GGUFEngine:
         i = 0
         n = len(text)
         while i < n:
-            for size in range(1, (n - i) // 3 + 1):
+            for size in range(1, min((n - i) // 3 + 1,substr_cap_len)):
                 unit = text[i:i + size]
                 # Need at least 3 consecutive copies to reduce anything.
                 if text.startswith(unit, i + size) and text.startswith(unit, i + 2 * size):
