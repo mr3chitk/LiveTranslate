@@ -1057,7 +1057,7 @@ class ControlPanel(FluentWindow):
 
     def _update_vad_rows(self):
         m = self._vad_mode.currentData()
-        self._row_vad_thr.setVisible(m == "silero")
+        self._row_vad_thr.setVisible(m in ("silero", "firered"))
         self._row_energy_thr.setVisible(m == "energy")
 
     def _on_threshold_changed(self, value):

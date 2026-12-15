@@ -104,7 +104,7 @@ class VADProcessor:
     default for backward compatibility.
     """
 
-    _FIRERED_INPUT_SCALER = 32767 / 3  # HACK: smaller custom rescaling + lower threshold, yields better results on some devices
+    _FIRERED_INPUT_SCALER = 32767 / 2  # HACK: smaller custom rescaling + lower threshold, yields better results on some devices
 
     def __init__(
         self,
@@ -365,7 +365,7 @@ class VADProcessor:
             chunk = audio_chunk
             if len(chunk) < window_size:
                 chunk = np.pad(chunk, (0, window_size - len(chunk)))
-            pcm = (np.clip(chunk, -1.0, 1.0).astype(np.float32) * self._FIRERED_INPUT_SCALER).astype(np.int16)
+            pcm = (chunk.astype(np.float32) * self._FIRERED_INPUT_SCALER).astype(np.int16)
             frame_results = self._firered_vad.detect_chunk(pcm)
             if not frame_results:
                 return 0.0
