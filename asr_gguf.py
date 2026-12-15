@@ -17,12 +17,13 @@ log = logging.getLogger("LiveTranslate.ASR.GGUF")
 
 use_crispasr = True # True / False
 if(use_crispasr):
+    # NOTE: ATM, -m auto is buggy for cohere_v2, we use -hfr as alternative
     _BIN_FOLDER         = Path(__file__).resolve().parent / "crispasr"
     _BIN_EXE            = "crispasr.exe"
     _BIN_GITHUB_API     = "https://api.github.com/repos/CrispStrobe/CrispASR/releases/latest"
     _BIN_GITHUB_PATTERN = "crispasr-windows-x86_64-vulkan.zip"
-    _DEFAULT_BACKEND    = "cohere_v2" # cohere_v2/  haas / parakeet / ...
-    _DEFAULT_MODEL      = "auto" # auto / parakeet-tdt-0.6b-ja-q8_0.gguf / ...
+    _DEFAULT_BACKEND    = "cohere_v2" # cohere_v2 / haas / parakeet / ...
+    _DEFAULT_MODEL      = "cstr/cohere-transcribe-2.0-GGUF:cohere-transcribe-2-q6_k.gguf"
     _DEFAULT_DIARIZE    = "pyannote" # foxnose / pyannote / sortformer / ...
     _STABLE_ENV         = True
 else:
@@ -30,7 +31,7 @@ else:
     _BIN_EXE            = "speech.exe"
     _BIN_GITHUB_API     = "https://api.github.com/repos/nyosegawa/speech.cpp/releases/latest"
     _BIN_GITHUB_PATTERN = "-windows-x64-vulkan.zip"
-    _DEFAULT_MODEL      = "cohere-transcribe-2.0" # haas-ja-v1.0 / parakeet-tdt_ctc-0.6b-ja / parakeet-tdt_ctc-0.6b-ja-dialogue /...
+    _DEFAULT_MODEL      = "cohere-transcribe-2.0:q6_k" # haas-ja-v1.0 / parakeet-tdt_ctc-0.6b-ja /...
     _DEFAULT_DIARIZE    = "nemotron-3-diarization"
 
 _DEFAULT_PORT = 8766
@@ -163,7 +164,7 @@ class GGUFEngine:
                 "--server",
                 "--backend",
                 str(_DEFAULT_BACKEND),
-                "-m",
+                "-hfr",
                 str(_DEFAULT_MODEL),
                 "--host",
                 "127.0.0.1",
