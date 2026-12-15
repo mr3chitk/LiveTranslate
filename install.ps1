@@ -237,7 +237,7 @@ Write-Host ""
 if ($HasNvidia) {
     $cudaLabel = if ($CudaVer -eq "cu128") { "CUDA 12.8" } else { "CUDA 12.6" }
     Write-Host "  [1] No PyTorch (default; torch-free sherpa-onnx ASR)" -ForegroundColor White
-    Write-Host "  [2] $cudaLabel (needed for FunASR engines on your NVIDIA GPU)" -ForegroundColor White
+    Write-Host "  [2] $cudaLabel (needed for FunASR engines on your NVIDIA GPU, FireredVad)" -ForegroundColor White
     Write-Host "  [3] CPU-only PyTorch" -ForegroundColor White
     $choice = Read-Host "  Select PyTorch option [1]"
     $TorchMode = switch ($choice) { "2" { "cuda" } "3" { "cpu" } default { "none" } }
@@ -281,7 +281,7 @@ if ($LASTEXITCODE -ne 0) {
     Read-Host "Press Enter to exit"
     exit 1
 }
-& $Pip install --no-deps -r requirements-ui.txt
+& $Pip install -r requirements-ui.txt
 if ($LASTEXITCODE -ne 0) {
     Write-Err "Failed to install UI dependencies"
     Read-Host "Press Enter to exit"
