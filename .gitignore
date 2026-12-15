@@ -13,8 +13,13 @@ transcripts/
 speech.cpp/
 crispasr/
 user_settings.json
+user_settings.tmp
+.ruff_cache/
+CLAUDE.local.md
 
-# IDE
+# IDE / agents
+.claude/settings.local.json
+.claude/worktrees/
 .vscode/
 .idea/
 *.swp
@@ -28,5 +33,5 @@ Desktop.ini
 # Distribution
 dist/
 build/
-release/
 *.egg-info/
+.instance.lock

@@ -1,17 +1,26 @@
 import locale
+import os
+import sys
+
 import yaml
-from pathlib import Path
+
+from paths import bundle_dir
 
 _strings: dict = {}
 _lang = "en"
-_dir = Path(__file__).parent / "i18n"
+_dir = bundle_dir() / "i18n"
 
 
 def _detect_system_lang() -> str:
     """Return 'zh' if system locale is Chinese, else 'en'."""
     try:
-        lang_code = locale.getdefaultlocale()[0] or ""
-        if lang_code.startswith("zh"):
+        if sys.platform == "win32":
+            import ctypes
+
+            # LANG_CHINESE primary language id
+            return "zh" if ctypes.windll.kernel32.GetUserDefaultLCID() & 0x3FF == 0x04 else "en"
+        lang_code = locale.getlocale()[0] or os.environ.get("LANG", "")
+        if lang_code.lower().startswith(("zh", "chinese")):
             return "zh"
     except Exception:
         pass
@@ -35,7 +44,6 @@ def t(key: str) -> str:
     return _strings.get(key, key)
 
 
-# Detect system language on import
 set_lang(_detect_system_lang())
 
 # Shared language list: (code, native_name)

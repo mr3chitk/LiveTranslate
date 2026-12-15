@@ -3,7 +3,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from translator import make_openai_client
+from translator import Translator, format_translate_error
 
 BENCH_SENTENCES = {
     "ja": [
@@ -65,56 +65,25 @@ def run_benchmark(models, source_lang, target_lang, timeout_s, prompt, result_ca
     def _test_model(m):
         name = m["name"]
         lines = [f"Model: {name}", f"  {'─' * 50}"]
+        translator = None
         try:
-            client = make_openai_client(
-                m["api_base"],
-                m["api_key"],
-                proxy=m.get("proxy", "none"),
-                timeout=timeout_s,
+            translator = Translator.from_model(
+                m, target_language=target_lang, system_prompt=prompt, timeout=timeout_s
             )
             ttfts = []
             totals = []
 
             for i, text in enumerate(sentences):
-                if m.get("no_system_role"):
-                    messages = [{"role": "user", "content": f"{prompt}\n{text}"}]
-                else:
-                    messages = [
-                        {"role": "system", "content": prompt},
-                        {"role": "user", "content": text},
-                    ]
-                try:
-                    t0 = time.perf_counter()
-                    stream = client.chat.completions.create(
-                        model=m["model"],
-                        messages=messages,
-                        max_tokens=256,
-                        temperature=0.3,
-                        stream=True,
-                    )
-                    ttft = None
-                    chunks = []
-                    for chunk in stream:
-                        if ttft is None:
-                            ttft = (time.perf_counter() - t0) * 1000
-                        delta = chunk.choices[0].delta
-                        if delta.content:
-                            chunks.append(delta.content)
-                    total_ms = (time.perf_counter() - t0) * 1000
-                    result_text = "".join(chunks).strip()
-                    ttft = ttft or total_ms
-                except Exception:
-                    t0 = time.perf_counter()
-                    resp = client.chat.completions.create(
-                        model=m["model"],
-                        messages=messages,
-                        max_tokens=256,
-                        temperature=0.3,
-                        stream=False,
-                    )
-                    total_ms = (time.perf_counter() - t0) * 1000
-                    ttft = total_ms
-                    result_text = resp.choices[0].message.content.strip()
+                t0 = time.perf_counter()
+                ttft = None
+                result_text = ""
+                for partial in translator.translate_iter(text, source_lang):
+                    if ttft is None:
+                        ttft = (time.perf_counter() - t0) * 1000
+                    result_text = partial
+                total_ms = (time.perf_counter() - t0) * 1000
+                ttft = ttft or total_ms
+                result_text = (result_text or "").strip()
 
                 ttfts.append(ttft)
                 totals.append(total_ms)
@@ -143,7 +112,9 @@ def run_benchmark(models, source_lang, target_lang, timeout_s, prompt, result_ca
             }
 
         except Exception as e:
-            err_msg = str(e).split("\n")[0][:120]
+            err_msg = format_translate_error(
+                e, model=m.get("model", ""), api_base=m.get("api_base", ""), timeout=timeout_s
+            )
             lines.append(f"  FAILED: {err_msg}")
             result_callback("\n".join(lines))
             return {
@@ -154,6 +125,9 @@ def run_benchmark(models, source_lang, target_lang, timeout_s, prompt, result_ca
                 "std_total": 0,
                 "error": err_msg,
             }
+        finally:
+            if translator is not None:
+                translator.close()
 
     def _run_all():
         results = []

@@ -6,18 +6,18 @@ to it over HTTP. Useful when the PC running LiveTranslate has no NVIDIA GPU
 LAN does.
 
 ```
-LiveTranslate (this PC) ──HTTP──> asr_server.py (GPU machine) ──> faster-whisper / CUDA
+LiveTranslate (this PC) --HTTP--> asr_server.py (GPU machine) --> faster-whisper / CUDA
       RemoteASREngine              /transcribe, /health
 ```
 
-## 1. On the GPU machine — run the server
+## 1. On the GPU machine: run the server
 
-Requires Python 3.10+ and an NVIDIA GPU.
+Requires Python 3.10+ and an NVIDIA GPU. Copy `asr_server.py` from this repository to the machine.
 
 ```bash
 pip install faster-whisper fastapi uvicorn numpy
 
-python asr_server.py --host 0.0.0.0 --port 8765 \
+python asr_server.py --host 0.0.0.0 --port 8765 --token <secret> \
     --model large-v3 --device cuda --compute-type float16
 ```
 
@@ -29,7 +29,22 @@ first run.
 When the log shows `Uvicorn running on http://0.0.0.0:8765`, it's ready:
 
 ```bash
-curl http://localhost:8765/health      # {"status":"ok","model":"large-v3"}
+curl -H "Authorization: Bearer <secret>" http://localhost:8765/health      # {"status":"ok","model":"large-v3"}
+```
+
+### Security
+
+The server has no TLS and, without `--token`, no authentication. By default it
+binds to `127.0.0.1` (same machine only). Bind to `0.0.0.0` only on a trusted
+network, and always set `--token`: every request must then carry
+`Authorization: Bearer <secret>`, otherwise it gets `401`. Request bodies over
+16 MB are rejected with `413`.
+
+LiveTranslate sends the token from the `LIVETRANS_ASR_TOKEN` environment
+variable (set it for your Windows user, then restart LiveTranslate):
+
+```powershell
+setx LIVETRANS_ASR_TOKEN "<secret>"
 ```
 
 ### CUDA libraries
@@ -66,7 +81,7 @@ After=network-online.target
 User=youruser
 WorkingDirectory=/home/youruser
 Environment=HF_ENDPOINT=https://hf-mirror.com
-ExecStart=/usr/bin/python3 -u /home/youruser/asr_server.py --host 0.0.0.0 --port 8765 --model large-v3 --device cuda --compute-type float16
+ExecStart=/usr/bin/python3 -u /home/youruser/asr_server.py --host 0.0.0.0 --port 8765 --token <secret> --model large-v3 --device cuda --compute-type float16
 Restart=on-failure
 
 [Install]
@@ -78,21 +93,21 @@ sudo systemctl enable --now asr.service
 journalctl -u asr.service -f          # follow logs
 ```
 
-## 2. In LiveTranslate — point at the server
+## 2. In LiveTranslate: point at the server
 
-1. Open **Settings → VAD / ASR**.
-2. Set **ASR engine** to **Remote Whisper (remote GPU server)**.
-3. Enter the address in **Remote ASR Server URL**, e.g. `http://192.168.1.10:8765`.
+1. Open **Settings > Recognition**.
+2. Set **Engine** to **Remote Whisper**.
+3. Enter the address in **Server URL**, e.g. `http://192.168.1.10:8765`.
 
 Recognition now runs on the GPU machine; no local ASR model download is needed.
-Translation still uses whatever model is configured in the Translation tab.
+Translation still uses the model selected under Settings > General.
 
 ## HTTP API
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
 | `POST` | `/transcribe` | `[uint32 lang_len][lang bytes][float32 PCM 16 kHz mono]` | `{"text", "language", "elapsed"}` |
-| `GET`  | `/health` | — | `{"status": "ok", "model": "..."}` |
+| `GET`  | `/health` | none | `{"status": "ok", "model": "..."}` |
 
 `lang_len` + `lang` is an optional language hint (e.g. `de`); send length `0` (or
 `auto`) to let Whisper auto-detect.

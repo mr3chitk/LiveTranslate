@@ -1,9 +1,11 @@
+import importlib.util
 import logging
 import gc
 import os
+import sys
+import types
 
 import numpy as np
-from faster_whisper import WhisperModel
 
 from translator import LANGUAGE_DISPLAY
 
@@ -16,9 +18,26 @@ PAD_SECONDS_ENV = "LIVETRANS_WHISPER_PAD_SECONDS"
 LANGUAGE_NAMES = {**LANGUAGE_DISPLAY, "auto": "auto"}
 
 
-class ASREngine:
-    """Speech-to-text using faster-whisper."""
+_COMPUTE_FALLBACK = ("int8_float16", "float16", "int8_float32", "int8", "float32")
 
+
+def _supported_compute_type(device, device_index, compute_type):
+    try:
+        import ctranslate2
+
+        supported = ctranslate2.get_supported_compute_types(device, device_index)
+    except Exception:
+        return compute_type
+    if compute_type in supported or compute_type in ("auto", "default"):
+        return compute_type
+    for candidate in _COMPUTE_FALLBACK:
+        if candidate in supported:
+            log.info(f"{device}:{device_index} has no {compute_type}; using {candidate}")
+            return candidate
+    return compute_type
+
+
+class ASREngine:
     def __init__(
         self,
         model_size="medium",
@@ -28,9 +47,13 @@ class ASREngine:
         language="auto",
         download_root=None,
         pad_seconds=None,
-        hot_words="",
-        init_prompt="",
     ):
+        if "av" not in sys.modules and importlib.util.find_spec("av") is None:
+            # faster_whisper imports PyAV only to decode files; we always pass arrays.
+            sys.modules.setdefault("av", types.ModuleType("av"))
+        from faster_whisper import WhisperModel
+
+        compute_type = _supported_compute_type(device, device_index, compute_type)
         self.language = language if language != "auto" else None
         self._model = WhisperModel(
             model_size,
@@ -39,8 +62,6 @@ class ASREngine:
             compute_type=compute_type,
             download_root=download_root,
         )
-        self.hot_words = hot_words
-        self.init_prompt = init_prompt
         self._set_input_padding(pad_seconds, log_change=False)
         log.info(f"Model loaded: {model_size} on {device} ({compute_type})")
         self._log_input_padding()
@@ -86,10 +107,6 @@ class ASREngine:
         if self._pad_quantum != old_quantum:
             self._log_input_padding()
 
-    def to_device(self, device: str):
-        # ctranslate2 doesn't support device migration; must reload
-        return False
-
     def unload(self):
         model = self._model
         self._model = None
@@ -119,15 +136,15 @@ class ASREngine:
         log.debug(f"Whisper input padded: {original_samples} -> {padded_samples} samples")
         return padded
 
-    def transcribe(self, audio: np.ndarray, word_timestamps: bool = False) -> dict | None:
-        """Transcribe audio segment.
+    def transcribe(
+        self,
+        audio: np.ndarray,
+        word_timestamps: bool = False,
+        prompt: str | None = None,
+    ) -> dict | None:
+        """audio: float32, 16kHz mono. prompt: Whisper initial prompt.
 
-        Args:
-            audio: float32 numpy array, 16kHz mono
-            word_timestamps: if True, include per-word timestamps in result
-
-        Returns:
-            dict with 'text', 'language', 'language_name' (and 'words' if word_timestamps) or None.
+        Returns text/language/language_name (plus words when word_timestamps) or None.
         """
         audio_input = self._prepare_audio_input(audio)
         segments, info = self._model.transcribe(
@@ -136,20 +153,12 @@ class ASREngine:
             beam_size=5,
             vad_filter=False,
             word_timestamps=word_timestamps,
-            hotwords=self.hot_words,
-            initial_prompt=self.init_prompt,
-            temperature=0.0,
-            no_repeat_ngram_size=5,
-            log_prob_threshold=-0.5,
-            compression_ratio_threshold=2.0,
-            no_speech_threshold=0.5,
-            repetition_penalty=1.05,
+            initial_prompt=prompt or None,
         )
 
         text_parts = []
         words = []
         for seg in segments:
-            # print(seg)
             text_parts.append(seg.text.strip())
             if word_timestamps and seg.words:
                 for w in seg.words:

@@ -1,13 +1,41 @@
+import sys
 import logging
+import os
 import multiprocessing as mp
 import threading
 import time
 import uuid
 from multiprocessing.connection import Connection
 
+import asr_worker
 from asr_worker import worker_main
 
+
+def _start_without_gui_main(process) -> None:
+    """Spawn re-imports __main__ in the child; point it at asr_worker so the worker skips torch and Qt."""
+    main_module = sys.modules.get("__main__")
+    sys.modules["__main__"] = asr_worker
+    try:
+        process.start()
+    finally:
+        if main_module is not None:
+            sys.modules["__main__"] = main_module
+
 log = logging.getLogger("LiveTranslate.ASRClient")
+
+
+def windowless_python(has_console=None) -> str | None:
+    """pythonw.exe for the worker when a dev run has no console, else python.exe opens a console window."""
+    if sys.platform != "win32" or getattr(sys, "frozen", False):
+        return None
+    if has_console is None:
+        import ctypes
+
+        has_console = bool(ctypes.windll.kernel32.GetConsoleWindow())
+    if has_console:
+        return None
+    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    return pythonw if os.path.isfile(pythonw) else None
 
 
 class ASRClientError(RuntimeError):
@@ -35,7 +63,7 @@ class ASRClient:
     def __init__(
         self,
         config: dict,
-        ready_timeout: float = 1800.0,
+        ready_timeout: float = 180.0,
         request_timeout: float = 120.0,
         shutdown_timeout: float = 5.0,
     ):
@@ -47,6 +75,10 @@ class ASRClient:
         self._conn: Connection | None = None
         self._process: mp.Process | None = None
         self._lock = threading.RLock()
+        # Held for a whole request/reply exchange; shutdown/terminate never take it.
+        self._io_lock = threading.Lock()
+        self._io_busy = False
+        self._close_pending = False
         self._status = "created"
 
     @property
@@ -72,7 +104,10 @@ class ASRClient:
                 name=name,
             )
             process.daemon = True
-            process.start()
+            executable = windowless_python()
+            if executable:
+                self._ctx.set_executable(executable)
+            _start_without_gui_main(process)
             child_conn.close()
             self._conn = parent_conn
             self._process = process
@@ -81,19 +116,27 @@ class ASRClient:
 
     def wait_ready(self, timeout: float | None = None):
         timeout = self.ready_timeout if timeout is None else timeout
-        with self._lock:
-            self._ensure_started()
-            self._status = "loading"
-            response = self._recv_response(timeout, expected_id=None)
-            if not response.get("ok"):
-                self._status = "failed"
-                raise ASRWorkerError(response.get("error") or {})
-            if response.get("type") != "ready":
-                self._status = "failed"
-                raise ASRClientError(
-                    f"Unexpected ASR worker startup response: {response.get('type')}"
-                )
-            self._status = "ready"
+        with self._io_lock:
+            with self._lock:
+                self._ensure_started()
+                self._status = "loading"
+                self._io_busy = True
+            try:
+                response = self._recv_response(timeout, expected_id=None)
+            finally:
+                self._end_io()
+            with self._lock:
+                if self._status in ("stopping", "stopped"):
+                    raise ASRWorkerExited("ASR worker stopped while loading")
+                if not response.get("ok"):
+                    self._status = "failed"
+                    raise ASRWorkerError(response.get("error") or {})
+                if response.get("type") != "ready":
+                    self._status = "failed"
+                    raise ASRClientError(
+                        f"Unexpected ASR worker startup response: {response.get('type')}"
+                    )
+                self._status = "ready"
             log.info(
                 f"ASR worker ready: pid={self.pid}, "
                 f"{response.get('payload') or {}}"
@@ -121,6 +164,7 @@ class ASRClient:
         )
 
     def shutdown(self):
+        # Never recv here: the reply on the pipe may belong to an in-flight request.
         with self._lock:
             if self._process is None:
                 return
@@ -131,21 +175,18 @@ class ASRClient:
                 msg_id = uuid.uuid4().hex
                 try:
                     conn.send({"id": msg_id, "type": "shutdown", "payload": {}})
-                    if conn.poll(self.shutdown_timeout):
-                        try:
-                            conn.recv()
-                        except EOFError:
-                            pass
                 except (BrokenPipeError, EOFError, OSError):
                     pass
+        process.join(timeout=self.shutdown_timeout)
+        if process.is_alive():
+            log.warning(f"ASR worker did not exit, terminating pid={process.pid}")
+            process.terminate()
             process.join(timeout=self.shutdown_timeout)
-            if process.is_alive():
-                log.warning(f"ASR worker did not exit, terminating pid={process.pid}")
-                process.terminate()
-                process.join(timeout=self.shutdown_timeout)
-            self._close_handles()
+        with self._lock:
+            if self._process is process:
+                self._close_when_idle()
             self._status = "stopped"
-            log.info("ASR worker stopped")
+        log.info("ASR worker stopped")
 
     def terminate(self):
         with self._lock:
@@ -153,32 +194,49 @@ class ASRClient:
                 self._status = "failed"
                 self._process.terminate()
                 self._process.join(timeout=self.shutdown_timeout)
-            self._close_handles()
+            self._close_when_idle()
 
     def _request(self, request_type: str, payload: dict, timeout: float):
-        with self._lock:
-            self._ensure_ready()
-            msg_id = uuid.uuid4().hex
-            try:
-                self._conn.send(
-                    {"id": msg_id, "type": request_type, "payload": payload}
-                )
-            except (BrokenPipeError, EOFError, OSError) as exc:
-                self._status = "exited"
-                raise ASRWorkerExited(f"ASR worker pipe closed: {exc}") from exc
-
-            previous_status = self._status
-            if request_type == "transcribe":
-                self._status = "busy"
+        with self._io_lock:
+            with self._lock:
+                self._ensure_ready()
+                msg_id = uuid.uuid4().hex
+                try:
+                    self._conn.send(
+                        {"id": msg_id, "type": request_type, "payload": payload}
+                    )
+                except (BrokenPipeError, EOFError, OSError) as exc:
+                    self._status = "exited"
+                    raise ASRWorkerExited(f"ASR worker pipe closed: {exc}") from exc
+                previous_status = self._status
+                if request_type == "transcribe":
+                    self._status = "busy"
+                self._io_busy = True
             try:
                 response = self._recv_response(timeout, expected_id=msg_id)
             finally:
-                if self._status == "busy":
-                    self._status = previous_status
+                with self._lock:
+                    if self._status == "busy":
+                        self._status = previous_status
+                self._end_io()
 
-            if not response.get("ok"):
-                raise ASRWorkerError(response.get("error") or {})
-            return response
+        if not response.get("ok"):
+            raise ASRWorkerError(response.get("error") or {})
+        return response
+
+    def _end_io(self):
+        with self._lock:
+            self._io_busy = False
+            if self._close_pending:
+                self._close_pending = False
+                self._close_handles()
+
+    def _close_when_idle(self):
+        # Caller holds _lock. A pending reader closes the pipe itself when it is done.
+        if self._io_busy:
+            self._close_pending = True
+        else:
+            self._close_handles()
 
     def _recv_response(self, timeout: float, expected_id: str | None):
         deadline = time.monotonic() + timeout
@@ -192,12 +250,19 @@ class ASRClient:
                 )
 
             conn = self._conn
-            if conn is not None and conn.poll(min(0.2, remaining)):
-                try:
-                    response = conn.recv()
-                except EOFError as exc:
+            if conn is None:
+                raise ASRWorkerExited("ASR worker stopped")
+            process = self._process
+            # Checked before the poll so a reply sent right before exit is still read.
+            exitcode = process.exitcode if process is not None else None
+            try:
+                ready = conn.poll(0 if exitcode is not None else min(0.2, remaining))
+                response = conn.recv() if ready else None
+            except (EOFError, OSError) as exc:
+                if self._status not in ("stopping", "stopped"):
                     self._status = "exited"
-                    raise ASRWorkerExited("ASR worker pipe closed") from exc
+                raise ASRWorkerExited("ASR worker pipe closed") from exc
+            if ready:
                 if expected_id is None or response.get("id") == expected_id:
                     return response
                 raise ASRClientError(
@@ -205,11 +270,11 @@ class ASRClient:
                     f"expected={expected_id}, got={response.get('id')}"
                 )
 
-            process = self._process
-            if process is not None and process.exitcode is not None:
-                self._status = "exited"
+            if exitcode is not None:
+                if self._status not in ("stopping", "stopped"):
+                    self._status = "exited"
                 raise ASRWorkerExited(
-                    f"ASR worker exited with code {process.exitcode}"
+                    f"ASR worker exited with code {exitcode}"
                 )
 
     def _ensure_started(self):

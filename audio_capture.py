@@ -11,7 +11,6 @@ DEVICE_CHECK_INTERVAL = 2.0  # seconds
 
 
 def list_output_devices():
-    """Return list of WASAPI output device names."""
     pa = pyaudio.PyAudio()
     devices = []
     wasapi_idx = None
@@ -34,7 +33,6 @@ def list_output_devices():
 
 
 def list_input_devices():
-    """Return list of WASAPI input (microphone) device names."""
     pa = pyaudio.PyAudio()
     devices = []
     wasapi_idx = None
@@ -57,7 +55,7 @@ def list_input_devices():
 
 
 class AudioCapture:
-    """Capture system audio via WASAPI loopback using pyaudiowpatch."""
+    """WASAPI loopback mixed with an optional mic; queues (float32 mono at sample_rate, mic_rms)."""
 
     def __init__(self, device=None, sample_rate=16000, chunk_duration=0.5):
         self.sample_rate = sample_rate
@@ -68,13 +66,14 @@ class AudioCapture:
         self._device_name = device
         self._pa = pyaudio.PyAudio()
         self._read_thread = None
+        self._watch_stop = threading.Event()
+        self._watch_thread = None
         self._native_channels = 2
         self._native_rate = 44100
         self._current_device_name = None
         self._loopback_disabled = False
         self._lock = threading.Lock()
         self._restart_event = threading.Event()
-        # Microphone input
         self._mic_device_name = None
         self._mic_stream = None
         self._mic_native_rate = 44100
@@ -89,17 +88,9 @@ class AudioCapture:
                 return info
         return None
 
-    def _get_default_output_name(self):
-        wasapi_info = self._get_wasapi_info()
-        if wasapi_info is None:
-            return None
-        default_idx = wasapi_info["defaultOutputDevice"]
-        default_dev = self._pa.get_device_info_by_index(default_idx)
-        return default_dev["name"]
-
     @staticmethod
     def _query_current_default():
-        """Create a fresh PA instance to get the actual current default device."""
+        # a fresh PyAudio instance sees default-device changes; the cached one does not
         pa = pyaudio.PyAudio()
         try:
             for i in range(pa.get_host_api_count()):
@@ -113,7 +104,7 @@ class AudioCapture:
         return None
 
     def _find_loopback_device(self):
-        """Find WASAPI loopback device for the default output."""
+        """Loopback of the configured output device, else of the default output, else any loopback."""
         wasapi_info = self._get_wasapi_info()
         if wasapi_info is None:
             raise RuntimeError("WASAPI host API not found")
@@ -132,7 +123,6 @@ class AudioCapture:
                 if target_name in dev["name"]:
                     return dev
 
-        # Fallback: any loopback device
         for i in range(self._pa.get_device_count()):
             dev = self._pa.get_device_info_by_index(i)
             if dev.get("isLoopbackDevice", False):
@@ -141,7 +131,6 @@ class AudioCapture:
         raise RuntimeError("No WASAPI loopback device found")
 
     def _open_stream(self):
-        """Open stream for current default loopback device."""
         loopback_dev = self._find_loopback_device()
         self._native_channels = loopback_dev["maxInputChannels"]
         self._native_rate = int(loopback_dev["defaultSampleRate"])
@@ -173,7 +162,7 @@ class AudioCapture:
             self._stream = None
 
     def _find_mic_device(self):
-        """Find WASAPI input device matching _mic_device_name, or system default."""
+        """WASAPI input named _mic_device_name; "__default__"/"default" mean the system default."""
         wasapi_info = self._get_wasapi_info()
         if wasapi_info is None:
             raise RuntimeError("WASAPI host API not found")
@@ -195,7 +184,6 @@ class AudioCapture:
         raise RuntimeError(f"Mic device not found: {self._mic_device_name}")
 
     def _open_mic_stream(self):
-        """Open microphone input stream."""
         dev = self._find_mic_device()
         self._mic_native_channels = dev["maxInputChannels"]
         self._mic_native_rate = int(dev["defaultSampleRate"])
@@ -241,7 +229,7 @@ class AudioCapture:
             self._restart_event.set()
 
     def _resample_to_mono(self, data, native_channels, native_rate):
-        """Convert raw bytes to mono float32 at self.sample_rate."""
+        """Raw float32 frames -> mono float32 at self.sample_rate (linear interpolation)."""
         audio = np.frombuffer(data, dtype=np.float32)
         if native_channels > 1:
             audio = audio.reshape(-1, native_channels).mean(axis=1)
@@ -257,7 +245,7 @@ class AudioCapture:
         return audio
 
     def _restart_stream(self):
-        """Restart stream with new default device."""
+        """Reopen PyAudio and both streams for the current device settings."""
         with self._lock:
             self._close_stream()
             self._pa.terminate()
@@ -266,7 +254,6 @@ class AudioCapture:
                 self._open_stream()
             else:
                 log.info("Loopback disabled (mic-only mode)")
-            # Re-open mic if active
             if self._mic_device_name:
                 self._close_mic_stream()
                 try:
@@ -274,12 +261,23 @@ class AudioCapture:
                 except Exception as e:
                     log.warning(f"Failed to re-open mic after restart: {e}")
 
-    def _read_loop(self):
-        """Synchronous read loop in a background thread."""
-        last_device_check = time.monotonic()
+    def _watch_default_device(self):
+        # PyAudio init takes 35-100 ms, so poll off the read thread
+        while not self._watch_stop.wait(DEVICE_CHECK_INTERVAL):
+            if self._device_name is not None or self._restart_event.is_set():
+                continue
+            try:
+                current_default = self._query_current_default()
+            except Exception as e:
+                log.warning(f"Device check error: {e}")
+                continue
+            current = self._current_device_name
+            if current_default and current and current_default not in current:
+                log.info(f"System default output changed: {current} -> {current_default}")
+                self._restart_event.set()
 
+    def _read_loop(self):
         while self._running:
-            # Handle pending loopback restart request
             if self._restart_event.is_set():
                 self._restart_event.clear()
                 try:
@@ -295,7 +293,6 @@ class AudioCapture:
                     time.sleep(0.5)
                 continue
 
-            # Handle mic device change
             if self._mic_restart_event.is_set():
                 self._mic_restart_event.clear()
                 self._close_mic_stream()
@@ -309,31 +306,7 @@ class AudioCapture:
                 else:
                     log.info("Mic disabled")
 
-            # Auto-switch only when using system default
-            now = time.monotonic()
-            if now - last_device_check > DEVICE_CHECK_INTERVAL:
-                last_device_check = now
-                if self._device_name is None:
-                    try:
-                        current_default = self._query_current_default()
-                        if (
-                            current_default
-                            and self._current_device_name
-                            and current_default not in self._current_device_name
-                        ):
-                            log.info(
-                                f"System default output changed: "
-                                f"{self._current_device_name} -> {current_default}"
-                            )
-                            log.info("Restarting audio capture for new device...")
-                            self._restart_stream()
-                            log.info(
-                                f"Audio capture restarted on: {self._current_device_name}"
-                            )
-                    except Exception as e:
-                        log.warning(f"Device check error: {e}")
-
-            # Read loopback chunk or generate silence for mic-only mode
+            # mic-only mode paces the loop with silent chunks that the mic is mixed into
             loopback_audio = None
             if self._loopback_disabled:
                 time.sleep(self.chunk_duration)
@@ -368,7 +341,6 @@ class AudioCapture:
                         time.sleep(1)
                     continue
 
-            # Drain all available mic data into buffer
             if self._mic_stream:
                 try:
                     avail = self._mic_stream.get_read_available()
@@ -387,7 +359,6 @@ class AudioCapture:
                 time.sleep(0.005)
                 continue
 
-            # Mix: take matching length from mic buffer
             audio = loopback_audio
             mic_rms = None
             if len(self._mic_buf) > 0:
@@ -422,10 +393,15 @@ class AudioCapture:
         self._running = True
         self._read_thread = threading.Thread(target=self._read_loop, daemon=True)
         self._read_thread.start()
+        if not (self._watch_thread and self._watch_thread.is_alive()):
+            self._watch_stop.clear()
+            self._watch_thread = threading.Thread(target=self._watch_default_device, daemon=True)
+            self._watch_thread.start()
         log.info("Audio capture started")
 
     def stop(self):
         self._running = False
+        self._watch_stop.set()
         if self._read_thread:
             self._read_thread.join(timeout=3)
         self._close_stream()

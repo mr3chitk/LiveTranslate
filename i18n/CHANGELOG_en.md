@@ -1,8 +1,41 @@
 # Changelog
 
+## 2026-12-14
+- Fixed: the overlay no longer grows when dragged between displays with different scaling, and oversized or off-screen saved positions are corrected at startup (#46)
+- Translation requests: sent with a LiveTranslate user agent and without the OpenAI SDK fingerprint headers, which some relay sites rejected with error 412 (#59)
+
+## 2026-12-14
+- Automatic longest speech: by default the limit follows the speaker's rhythm between 3 and 8 seconds, about 4 to 5 seconds for nonstop livestream talk while dialogue with normal pauses keeps whole sentences; switch back to fixed in Settings > Recognition
+- Recognition settings: the Device option is hidden for sherpa (CPU only) and remote recognition, where it has no effect
+- Fixed: the settings window could not be dragged after minimizing or closing it from the title bar
+
+## 2026-12-13
+- Redesigned interface: the settings window, overlay, subtitle settings and all dialogs now share one Fluent design, with light and dark themes and accent colors; the interface uses system fonts and no longer downloads fonts
+- Overlay: the translation shows above the original, new messages fade in and scrolling is animated; details shown on hover, such as the time, get their own row, so long messages no longer re-wrap; older messages fade but stay readable
+- Overlay color schemes: 12 in total, adding High contrast, Sepia, Flexoki, Rose Pine and Ayu; Monokai, One Dark, Everforest and Kanagawa are removed, and saved choices switch to the closest remaining scheme
+- Subtitle window long text: choose wrap, single line with ellipsis, shrink to fit or roll-up, with max lines, keep start or end, fixed height and grow direction; line breaks follow CJK rules and the settings page shows a live preview
+- Tray menu: Fluent styling that follows the theme, grouped into display, languages, windows and settings; overlay, subtitle window and pause show as checked items, and left-clicking the tray icon shows or hides the overlay
+- Windows installer: run Setup.exe to install, no Python needed; Settings > System checks for updates and applies delta updates, and models, settings and transcripts are kept across updates
+- First run: after the speech models download, choose an online API or a local model; proxy options are collapsed by default
+- sherpa-onnx SenseVoice by default: no PyTorch, a smaller download and faster startup, CPU only; FunASR SenseVoice users are migrated automatically
+- Live subtitles: incremental recognition uses LocalAgreement, so only text that two consecutive passes agree on is shown and translated and lines are rewritten less; finished sentences are no longer split at commas
+- API changes: DeepSeek retired deepseek-chat and deepseek-reasoner, so saved entries move to deepseek-flash with thinking off; OpenAI GPT-5 models get reasoning turned off and use max_completion_tokens
+- Whisper on demand: the installed app can use Whisper without PyTorch. The first time you select it, LiveTranslate checks your GPU, downloads the CUDA build on NVIDIA GPUs (CPU build otherwise) and suggests a model that fits your VRAM; Whisper large-v3-turbo is added and suggested for GPUs with 6 GB or more
+- Local translation models: download llama.cpp and a translation model from the app to translate offline for free, no API key needed; choose Tencent Hunyuan Hy-MT3 1.8B (default) or 7B, HY-MT1.5, GalTransl, or Sakura 14B v2.0 (Japanese to Chinese only, non-commercial license)
+- OBS browser source: add a browser source in OBS to show live subtitles styled like the subtitle window
+- Stable subtitle mode (#54): shows only complete final translations, without live partial updates
+- Transcript history: transcripts are saved to a local database and, by default, to one TXT file per day, optionally also as SRT or CSV; Manage in Settings > System opens a history window to search, export and delete them; retention and save location are configurable
+- Anki cards: add words or sentences from the overlay to Anki
+- High refresh rate: UI animations run at the monitor refresh rate (such as 144/165/240 Hz) instead of a fixed 60 fps, including the overlay, subtitle window, settings combo boxes, menus, page transitions and smooth scrolling
+- Single instance: launching again brings the running app forward instead of starting a second copy that competes for audio and ports
+- Fixes: the subtitle window stayed empty when the detected language matched the target language (#56 #57); blank windows flashed at startup and while loading models; after a failed model download, any settings change reopened the download (#50); local model downloads ignored the proxy setting; audio could stutter when following the system default device; a cancelled model download kept running and left a process behind after quit; a failed update closed the app; settings changed just before quitting were lost
+- Security: other web pages can no longer read subtitles from the OBS source; logs hide API keys; the remote recognition server listens on localhost only by default and supports an access token
+- High DPI: the subtitle window redraws at the new scale when moved between monitors with different scaling, so it stays sharp
+- Uninstall and cleanup: uninstall the installed app from Settings > System, or delete only the models to free space
+
 ## 2026-08-17
 - Incremental ASR sentence segmentation switched from PySBD to yasbd-lib (#37): API-compatible with no behavior change, adds native rules for Korean and 16 more languages (Korean previously fell back to English rules), and is much faster on long text
-- Fixed empty translations showing up as untranslated same-language text with DeepSeek (#38): DeepSeek defaults to thinking mode ON and only accepts thinking.type=disabled to turn it off, while the previously sent enable_thinking=false is a Qwen-style flag it ignores; the model edit dialog now has a "Disable thinking" style selector (auto-detect / DeepSeek·Volcano Ark·GLM / Qwen·DashScope·SiliconFlow / self-hosted vLLM·SGLang / OpenAI·Grok reasoning_effort / do not send), auto-detect no longer sends unknown parameters to official OpenAI-style endpoints that reject them, and a diagnostic warning is logged when reasoning burns the whole token budget and returns an empty completion
+- Fixed empty translations showing up as untranslated same-language text with DeepSeek (#38): DeepSeek defaults to thinking mode ON and only accepts thinking.type=disabled to turn it off, while the previously sent enable_thinking=false is a Qwen-style flag it ignores; the model edit dialog now has a "Disable thinking" style selector (auto-detect / DeepSeek / Volcano Ark / GLM / Qwen / DashScope / SiliconFlow / self-hosted vLLM / SGLang / OpenAI / Grok reasoning_effort / do not send), auto-detect no longer sends unknown parameters to official OpenAI-style endpoints that reject them, and a diagnostic warning is logged when reasoning burns the whole token budget and returns an empty completion
 - Fixed settings windows overflowing the screen at 150%+ DPI scaling, which left the OK/Cancel buttons unreachable (#39): the model edit dialog and control panel tabs now scroll when needed, and window heights are clamped to the screen's usable area
 - Install and update no longer write download caches to the system drive: the portable build keeps the uv cache and managed Python inside the app folder, and the install/update scripts keep pip's cache and temp files inside the project folder, cleaned up after a successful install
 
@@ -54,7 +87,7 @@
 - Settings: removed valid-key whitelist restriction
 
 ## 2026-03-23
-- Rebranded LiveTrans → LiveTranslate
+- Rebranded LiveTrans -> LiveTranslate
 - Model config: streaming toggle, structured output, context count, disable thinking (default on)
 - Streaming translation display in overlay
 - Prompt improvements: no alternatives, instant apply

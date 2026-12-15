@@ -3,6 +3,8 @@ import contextlib
 import logging
 from pathlib import Path
 
+from paths import app_data_dir, models_dir
+
 log = logging.getLogger("LiveTranslate.ModelManager")
 
 _PROXY_ENV_KEYS = (
@@ -62,8 +64,8 @@ def _proxy_env(proxy: str):
             os.environ["NO_PROXY"] = saved_no_proxy
         urllib.request.install_opener(saved_opener)
 
-APP_DIR = Path(__file__).parent
-MODELS_DIR = APP_DIR / "models"
+APP_DIR = app_data_dir()
+MODELS_DIR = models_dir()
 
 ASR_MODEL_IDS = {
     "sensevoice": "iic/SenseVoiceSmall",
@@ -115,8 +117,50 @@ FUNASR_LEGACY_ENGINE_ALIASES = {
     "funasr-mlt-nano": "funasr-mlt-nano-2512",
 }
 
-# HuggingFace repo ids for engines whose namespace differs from ModelScope.
-# SenseVoice lives under `iic/` on ModelScope but `FunAudioLLM/` on HuggingFace.
+DEFAULT_ASR_ENGINE = "sherpa"
+DEFAULT_SHERPA_MODEL = "sensevoice-int8"
+TORCH_ASR_ENGINES = ("funasr", "anime-whisper")
+_SENSEVOICE_INT8_SHA256 = "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"
+_GITHUB_ASR_RELEASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
+
+SHERPA_MODELS = {
+    "sensevoice-int8": {
+        "display_name": "SenseVoice int8",
+        "kind": "sense_voice",
+        "modelscope_ids": [
+            "chriscrs/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
+            "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+        ],
+        "huggingface_id": "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+        "github_asset": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
+        "model_filename": "model.int8.onnx",
+        "tokens_filename": "tokens.txt",
+        "allow_patterns": ["model.int8.onnx", "tokens.txt"],
+        "sha256": _SENSEVOICE_INT8_SHA256,
+        "tokens_sha256": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+        "estimated_bytes": 239_000_000,
+        "min_bytes": 50_000_000,
+    },
+    "paraformer-zh-int8": {
+        "display_name": "Paraformer zh int8",
+        "kind": "paraformer",
+        "modelscope_ids": [
+            "pengzhendong/sherpa-onnx-paraformer-zh-small",
+        ],
+        "huggingface_id": "csukuangfj/sherpa-onnx-paraformer-zh-small-2024-03-09",
+        "github_asset": "sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2",
+        "model_filename": "model.int8.onnx",
+        "model_alternates": ["model.onnx"],
+        "tokens_filename": "tokens.txt",
+        "allow_patterns": ["model.int8.onnx", "model.onnx", "tokens.txt"],
+        "sha256": "3ef6c19369b912f7caf3cef8e545c5ccd1a33d9d7ec792a46668dc41c4b229ec",
+        "tokens_sha256": "4b2d964e18b9cf139b473003b6698fb2ed9a2a5ec55b93daa677b28f578897aa",
+        "estimated_bytes": 80_000_000,
+        "min_bytes": 5_000_000,
+    },
+}
+
+# HuggingFace ids where the namespace differs from ModelScope
 ASR_MODEL_IDS_HF = {
     "sensevoice": "FunAudioLLM/SenseVoiceSmall",
 }
@@ -134,8 +178,79 @@ def asr_model_id(
         return ASR_MODEL_IDS_HF[engine_type]
     return ASR_MODEL_IDS[engine_type]
 
+def normalize_sherpa_model_key(model_key: str | None) -> str:
+    if model_key in SHERPA_MODELS:
+        return model_key
+    return DEFAULT_SHERPA_MODEL
+
+
+def sherpa_profile(model_key: str | None) -> dict:
+    return SHERPA_MODELS[normalize_sherpa_model_key(model_key)]
+
+
+def sherpa_model_options() -> list[tuple[str, str]]:
+    return [(key, profile["display_name"]) for key, profile in SHERPA_MODELS.items()]
+
+
+def sherpa_display_name(model_key: str | None) -> str:
+    return sherpa_profile(model_key)["display_name"]
+
+
+def sherpa_model_dir(model_key: str | None = None) -> Path:
+    return MODELS_DIR / "sherpa" / normalize_sherpa_model_key(model_key)
+
+
+def torch_available() -> bool:
+    try:
+        import torch  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def _module_available(name: str) -> bool:
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def engine_available(engine: str | None) -> bool:
+    """False when this process cannot load the engine's packages."""
+    if engine_requires_torch(engine):
+        return torch_available()
+    if engine == "whisper":
+        return _module_available("faster_whisper")
+    if engine == "sherpa":
+        return _module_available("sherpa_onnx")
+    return bool(engine)
+
+
+def engine_requires_torch(engine: str | None) -> bool:
+    if engine in FUNASR_LEGACY_ENGINE_ALIASES:
+        return True
+    return engine in TORCH_ASR_ENGINES
+
+
+def asr_cache_model(
+    engine: str, settings: dict | None = None, whisper_default: str = "medium"
+) -> str:
+    settings = settings or {}
+    resolved, funasr_model = normalize_asr_engine_selection(
+        engine, settings.get("funasr_model")
+    )
+    if resolved == "funasr":
+        return funasr_model
+    if resolved == "sherpa":
+        return normalize_sherpa_model_key(settings.get("sherpa_model"))
+    return settings.get("whisper_model_size", whisper_default)
+
+
 ASR_DISPLAY_NAMES = {
     "funasr": "FunASR",
+    "sherpa": "Sherpa",
     "sensevoice": "SenseVoice Small",
     "funasr-nano": "Fun-ASR-Nano",
     "funasr-mlt-nano": "Fun-ASR-MLT-Nano",
@@ -154,10 +269,19 @@ _MODEL_SIZE_BYTES = {
     "whisper-small": 488_000_000,
     "whisper-medium": 1_530_000_000,
     "whisper-large-v3": 3_100_000_000,
+    "whisper-large-v3-turbo": 1_620_000_000,
     "anime-whisper": 3_100_000_000,
+    "sherpa-sensevoice-int8": 239_000_000,
+    "sherpa-paraformer-zh-int8": 80_000_000,
 }
 
-_WHISPER_SIZES = ["tiny", "base", "small", "medium", "large-v3"]
+_WHISPER_SIZES = ["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"]
+_WHISPER_REPOS = {"large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo"}
+
+
+def whisper_repo(size: str) -> str:
+    """HF repo id faster-whisper resolves a built-in size to."""
+    return _WHISPER_REPOS.get(size, f"Systran/faster-whisper-{size}")
 
 _CACHE_MODELS = [
     ("SenseVoice Small", "funasr", "sensevoice-small"),
@@ -183,9 +307,7 @@ def normalize_asr_engine_selection(
 ) -> tuple[str, str]:
     if engine_type in FUNASR_LEGACY_ENGINE_ALIASES:
         return "funasr", FUNASR_LEGACY_ENGINE_ALIASES[engine_type]
-    if engine_type == "funasr":
-        return "funasr", normalize_funasr_model_key(funasr_model)
-    return engine_type or "funasr", normalize_funasr_model_key(funasr_model)
+    return engine_type or DEFAULT_ASR_ENGINE, normalize_funasr_model_key(funasr_model)
 
 
 def migrate_funasr_settings(settings: dict | None) -> dict | None:
@@ -200,6 +322,25 @@ def migrate_funasr_settings(settings: dict | None) -> dict | None:
     else:
         settings.setdefault("funasr_model", DEFAULT_FUNASR_MODEL)
     return settings
+
+
+ASR_MIGRATION_VERSION = 1
+
+
+def migrate_to_sherpa(settings: dict | None) -> bool:
+    """One-time move of FunASR SenseVoice users to the same model on sherpa-onnx.
+
+    Other engines have no sherpa equivalent and stay as they are. Returns True
+    when the engine was switched, so the UI can tell the user once.
+    """
+    if not settings or settings.get("asr_migration", 0) >= ASR_MIGRATION_VERSION:
+        return False
+    settings["asr_migration"] = ASR_MIGRATION_VERSION
+    if settings.get("asr_engine") == "funasr" and settings.get("funasr_model", DEFAULT_FUNASR_MODEL) == "sensevoice-small":
+        settings["asr_engine"] = "sherpa"
+        settings.setdefault("sherpa_model", DEFAULT_SHERPA_MODEL)
+        return True
+    return False
 
 
 def funasr_profile(model_key: str | None) -> dict:
@@ -256,7 +397,7 @@ def resolve_custom_whisper_model(value) -> str | None:
 
 def _is_builtin_whisper_cache(path: Path) -> bool:
     parts = set(path.parts)
-    return any(f"models--Systran--faster-whisper-{s}" in parts for s in _WHISPER_SIZES)
+    return any("models--" + whisper_repo(s).replace("/", "--") in parts for s in _WHISPER_SIZES)
 
 
 def _hf_snapshot_name(path: Path) -> str | None:
@@ -336,7 +477,26 @@ def _has_silero_pkg() -> bool:
     return importlib.util.find_spec("silero_vad") is not None
 
 
+def silero_onnx_path() -> Path:
+    return MODELS_DIR / "vad" / "silero_vad.onnx"
+
+
+SILERO_ONNX_SIZE = 2327524
+SILERO_ONNX_SHA256 = "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
+
+
+def _silero_onnx_ready(path: Path | None = None) -> bool:
+    """Same Silero release (v6.2.1) as the silero-vad package, so onnx and torch scores match."""
+    path = path or silero_onnx_path()
+    try:
+        return path.is_file() and path.stat().st_size == SILERO_ONNX_SIZE
+    except OSError:
+        return False
+
+
 def is_silero_cached() -> bool:
+    if _silero_onnx_ready():
+        return True
     if _has_silero_pkg():
         return True
     torch_hub = MODELS_DIR / "torch" / "hub"
@@ -400,15 +560,36 @@ def _hf_repo_complete(org: str, name: str, min_bytes: int = 50_000_000) -> bool:
     return False
 
 
+def find_named(root: Path, names: list[str]) -> Path | None:
+    for name in names:
+        direct = root / name
+        if direct.is_file():
+            return direct
+    if not root.exists():
+        return None
+    wanted = set(names)
+    for path in root.rglob("*"):
+        if path.is_file() and path.name in wanted:
+            return path
+    return None
+
+
 def is_asr_cached(engine_type, model_size="medium", hub="ms") -> bool:
+    if engine_type == "sherpa":
+        profile = sherpa_profile(model_size)
+        root = sherpa_model_dir(model_size)
+        names = [profile["model_filename"], *profile.get("model_alternates", [])]
+        model = find_named(root, names)
+        tokens = find_named(root, [profile["tokens_filename"]])
+        if model is None or tokens is None:
+            return False
+        try:
+            return model.stat().st_size >= profile["min_bytes"] and tokens.stat().st_size > 0
+        except OSError:
+            return False
     if engine_type == "funasr" or engine_type in FUNASR_LEGACY_ENGINE_ALIASES:
-        model_key = (
-            FUNASR_LEGACY_ENGINE_ALIASES[engine_type]
-            if engine_type in FUNASR_LEGACY_ENGINE_ALIASES
-            else normalize_funasr_model_key(model_size)
-        )
-        # Accept cache from either hub to avoid redundant downloads; the repo
-        # namespace can differ between ModelScope and HuggingFace (SenseVoice).
+        _, model_key = normalize_asr_engine_selection(engine_type, model_size)
+        # either hub's cache counts, to avoid redundant downloads
         ms_org, ms_name = funasr_model_id(model_key, "ms").split("/")
         hf_org, hf_name = funasr_model_id(model_key, "hf").split("/")
         if not (
@@ -417,15 +598,14 @@ def is_asr_cached(engine_type, model_size="medium", hub="ms") -> bool:
         ):
             return False
         # Nano's Qwen3-0.6B weights download separately; require them so the
-        # download flow (not the deadline-bound worker) pulls them up-front.
+        # download flow, not the deadline-bound worker, fetches them
         if funasr_profile(model_key)["family"] == "funasr-nano":
             model_dir = get_local_model_path(engine_type, hub, funasr_model=model_size)
             if not model_dir or not qwen_weights_present(model_dir):
                 return False
         return True
     if engine_type == "anime-whisper":
-        # HF-only (not published to ModelScope). Check that snapshots dir actually
-        # contains weight files; an .incomplete blob means a prior run aborted mid-download.
+        # HF-only; an aborted download leaves a snapshot without weights
         model_id = ASR_MODEL_IDS[engine_type]
         org, name = model_id.split("/")
         snap_root = (
@@ -450,9 +630,7 @@ def is_asr_cached(engine_type, model_size="medium", hub="ms") -> bool:
         min_bytes = int(
             _MODEL_SIZE_BYTES.get(f"whisper-{model_size}", 50_000_000) * 0.5
         )
-        return _hf_repo_complete(
-            "Systran", f"faster-whisper-{model_size}", min_bytes=min_bytes
-        )
+        return _hf_repo_complete(*whisper_repo(model_size).split("/"), min_bytes=min_bytes)
     return True
 
 
@@ -469,12 +647,14 @@ def get_missing_models(engine, model_size, hub) -> list:
     if not is_asr_cached(engine, model_size, hub):
         if engine == "whisper" and model_size not in _WHISPER_SIZES:
             return missing
-        if engine == "funasr" or engine in FUNASR_LEGACY_ENGINE_ALIASES:
-            model_key = (
-                FUNASR_LEGACY_ENGINE_ALIASES[engine]
-                if engine in FUNASR_LEGACY_ENGINE_ALIASES
-                else normalize_funasr_model_key(model_size)
-            )
+        if engine == "sherpa":
+            model_key = normalize_sherpa_model_key(model_size)
+            profile = sherpa_profile(model_key)
+            key = f"sherpa:{model_key}"
+            display = profile["display_name"]
+            estimated_bytes = profile["estimated_bytes"]
+        elif engine == "funasr" or engine in FUNASR_LEGACY_ENGINE_ALIASES:
+            _, model_key = normalize_asr_engine_selection(engine, model_size)
             profile = funasr_profile(model_key)
             key = f"funasr:{model_key}"
             display = profile["display_name"]
@@ -503,11 +683,7 @@ def get_local_model_path(engine_type, hub="ms", funasr_model: str | None = None)
     Checks the preferred hub first, then falls back to the other hub.
     """
     if engine_type == "funasr" or engine_type in FUNASR_LEGACY_ENGINE_ALIASES:
-        model_key = (
-            FUNASR_LEGACY_ENGINE_ALIASES[engine_type]
-            if engine_type in FUNASR_LEGACY_ENGINE_ALIASES
-            else normalize_funasr_model_key(funasr_model)
-        )
+        _, model_key = normalize_asr_engine_selection(engine_type, funasr_model)
         ms_org, ms_name = funasr_model_id(model_key, "ms").split("/")
         hf_org, hf_name = funasr_model_id(model_key, "hf").split("/")
     elif engine_type in ASR_MODEL_IDS:
@@ -540,10 +716,142 @@ def get_local_model_path(engine_type, hub="ms", funasr_model: str | None = None)
         return _try_hf() or _try_ms()
 
 
-def download_silero(proxy: str = "system"):
-    if _has_silero_pkg():
-        log.info("Silero VAD bundled by silero-vad package, no download needed")
+ASR_FALLBACK_ORDER = ("sherpa", "funasr", "whisper", "anime-whisper", "remote-whisper")
+
+
+def choose_fallback_asr_engine(
+    requested_engine: str,
+    cached_engines: dict,
+    cached_funasr_models=None,
+) -> dict | None:
+    """Settings to keep after `requested_engine` failed or was cancelled mid-download.
+
+    `cached_engines` maps an engine name to whether is_asr_cached accepts it.
+    `cached_funasr_models` lists funasr profiles that are cached, excluding the
+    profile whose download just failed. The requested engine is not reused
+    unless another funasr profile is available.
+    """
+    models = [model for model in (cached_funasr_models or []) if model]
+    if requested_engine == "funasr" and models:
+        return {"asr_engine": "funasr", "funasr_model": models[0]}
+    for engine in ASR_FALLBACK_ORDER:
+        if engine == requested_engine:
+            continue
+        if engine == "funasr":
+            if not models and not cached_engines.get("funasr"):
+                continue
+            patch = {"asr_engine": "funasr"}
+            if models:
+                patch["funasr_model"] = models[0]
+            return patch
+        if cached_engines.get(engine):
+            return {"asr_engine": engine}
+    return None
+
+
+def suggest_fallback_asr_engine(
+    requested_engine: str,
+    *,
+    hub: str = "ms",
+    whisper_model: str = "medium",
+    funasr_model: str | None = None,
+) -> dict | None:
+    """Probe the local cache and choose an engine after a failed download."""
+    configured = normalize_funasr_model_key(funasr_model)
+    exclude = configured if requested_engine == "funasr" else None
+    models = [
+        key
+        for key in FUNASR_MODEL_PROFILES
+        if key != exclude and is_asr_cached("funasr", key, hub)
+    ]
+    cached = {
+        "sherpa": any(is_asr_cached("sherpa", key, hub) for key in SHERPA_MODELS),
+        "funasr": bool(models)
+        or (requested_engine != "funasr" and is_asr_cached("funasr", configured, hub)),
+        "whisper": is_asr_cached("whisper", whisper_model, hub),
+        "anime-whisper": is_asr_cached("anime-whisper", None, hub),
+        "remote-whisper": is_asr_cached("remote-whisper", "", hub),
+    }
+    return choose_fallback_asr_engine(
+        requested_engine, cached, cached_funasr_models=models
+    )
+
+
+_truststore_ready = False
+
+
+def ensure_download_truststore():
+    """Use the OS trust store for model downloads when truststore is installed."""
+    global _truststore_ready
+    if _truststore_ready:
         return
+    _truststore_ready = True
+    try:
+        import truststore
+
+        truststore.inject_into_ssl()
+        log.info("Injected system trust store via truststore")
+    except Exception as exc:
+        log.info(f"truststore not applied: {exc}")
+
+
+def _github_release_sources(asset: str) -> list[str]:
+    from local_mt import GITHUB_MIRROR_PREFIXES
+
+    origin = f"{_GITHUB_ASR_RELEASE}{asset}"
+    return [f"{prefix}{origin}" for prefix in GITHUB_MIRROR_PREFIXES]
+
+
+def _silero_onnx_sources() -> list[str]:
+    from local_mt import GITHUB_MIRROR_PREFIXES
+
+    origins = [
+        "https://github.com/snakers4/silero-vad/raw/v6.2.1/src/silero_vad/data/silero_vad.onnx",
+        "https://cdn.jsdelivr.net/gh/snakers4/silero-vad@v6.2.1/src/silero_vad/data/silero_vad.onnx",
+        f"{_GITHUB_ASR_RELEASE}silero_vad.onnx",
+    ]
+    sources = []
+    for origin in origins:
+        for prefix in GITHUB_MIRROR_PREFIXES:
+            sources.append(f"{prefix}{origin}")
+    return sources
+
+
+def _download_silero_onnx(proxy: str) -> None:
+    dest = silero_onnx_path()
+    if _silero_onnx_ready(dest):
+        return
+    from local_mt import download
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if _has_silero_pkg():
+        import importlib.util
+        import shutil
+
+        bundled = Path(importlib.util.find_spec("silero_vad").origin).parent / "data" / "silero_vad.onnx"
+        if bundled.is_file() and bundled.stat().st_size == SILERO_ONNX_SIZE:
+            shutil.copyfile(bundled, dest)
+            return
+    download(_silero_onnx_sources(), dest, sha256=SILERO_ONNX_SHA256, size=SILERO_ONNX_SIZE,
+             proxy=proxy, first_connect_timeout=8)
+    if not _silero_onnx_ready(dest):
+        raise RuntimeError(f"Silero ONNX download is incomplete: {dest}")
+    log.info("Silero VAD ONNX downloaded: %s", dest)
+
+
+def download_silero(proxy: str = "system"):
+    ensure_download_truststore()
+    try:
+        _download_silero_onnx(proxy)
+    except Exception:
+        if _silero_onnx_ready() or _has_silero_pkg():
+            log.warning("Silero ONNX download failed; keeping the existing VAD", exc_info=True)
+        else:
+            raise
+    if _silero_onnx_ready() or _has_silero_pkg():
+        return
+    if not torch_available():
+        raise RuntimeError("Silero VAD ONNX is missing and torch is not installed")
     import torch
 
     log.info("Downloading Silero VAD...")
@@ -619,7 +927,7 @@ def download_fireredvad(proxy: str = "system") -> bool:
             )
             return False
 
-def _firered_cache_invalid() -> bool:
+def _firered_cache_invalid(cache_dir=None) -> bool:
     """Check if cached FireRedVAD model is missing or corrupted.
 
     Returns True if cache should be re-downloaded (missing dir, empty, or no weights).
@@ -653,36 +961,223 @@ def ensure_qwen_weights(model_dir, hub: str = "ms") -> None:
     Kept off the ASR worker startup path: its 180s ready timeout would otherwise
     kill the process mid-download on slow links.
     """
+    if qwen_weights_present(model_dir):
+        return
     qwen_dir = Path(model_dir) / "Qwen3-0.6B"
-    if not qwen_dir.is_dir():
-        return
-    if any(f.suffix in (".safetensors", ".bin") for f in qwen_dir.iterdir()):
-        return
     log.info("Downloading Qwen3-0.6B weights (one-time)...")
     if hub == "hf":
-        from huggingface_hub import snapshot_download
+        hf_snapshot("Qwen/Qwen3-0.6B", local_dir=str(qwen_dir), ignore_patterns=["*.gguf"])
     else:
         from modelscope import snapshot_download
 
-    snapshot_download(
-        "Qwen/Qwen3-0.6B",
-        local_dir=str(qwen_dir),
-        ignore_patterns=["*.gguf"],
-    )
+        snapshot_download("Qwen/Qwen3-0.6B", local_dir=str(qwen_dir), ignore_patterns=["*.gguf"])
     log.info("Qwen3-0.6B weights downloaded")
 
 
-def download_asr(engine, model_size="medium", hub="ms", proxy="system"):
+HF_ENDPOINTS = ("https://huggingface.co", "https://hf-mirror.com")
+
+
+def _probe_endpoint(endpoint: str, timeout: float) -> bool:
+    import httpx
+
+    try:
+        r = httpx.head(f"{endpoint}/api/models/Systran/faster-whisper-tiny", timeout=timeout)
+        return 200 <= r.status_code < 300
+    except httpx.HTTPError:
+        return False
+
+
+def pick_hf_endpoint(timeout: float = 3.0, probe=None) -> str:
+    """HF_ENDPOINT override, else the first reachable of huggingface.co / hf-mirror.com."""
+    override = os.environ.get("HF_ENDPOINT")
+    if override:
+        return override.rstrip("/")
+    probe = probe or _probe_endpoint
+    for ep in HF_ENDPOINTS:
+        if probe(ep, timeout):
+            return ep
+    return HF_ENDPOINTS[-1]
+
+
+def hf_snapshot(repo_id: str, probe=None, download=None, **kwargs):
+    """snapshot_download with an explicit endpoint; retries once on the mirror."""
+    if download is None:
+        from huggingface_hub import snapshot_download as download
+    endpoint = pick_hf_endpoint(probe=probe)
+    log.info(f"HuggingFace endpoint: {endpoint}")
+    try:
+        return download(repo_id=repo_id, endpoint=endpoint, **kwargs)
+    except Exception as exc:
+        mirror = HF_ENDPOINTS[-1]
+        if endpoint == mirror or os.environ.get("HF_ENDPOINT"):
+            raise
+        log.warning(f"{endpoint} failed ({exc}); retrying via {mirror}")
+        return download(repo_id=repo_id, endpoint=mirror, **kwargs)
+
+
+def _extract_archive(archive: Path, dest: Path) -> None:
+    import shutil
+    import tarfile
+
+    dest.mkdir(parents=True, exist_ok=True)
+    root = dest.resolve()
+    mode = "r:bz2" if archive.name.endswith(".bz2") else "r:*"
+    with tarfile.open(archive, mode) as tar:
+        for member in tar.getmembers():
+            if not member.isfile():
+                continue
+            name = member.name.replace("\\", "/")
+            if name.startswith("/") or ".." in name.split("/"):
+                continue
+            target = (dest / name).resolve()
+            if target != root and root not in target.parents:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source = tar.extractfile(member)
+            if source is None:
+                continue
+            with target.open("wb") as handle:
+                shutil.copyfileobj(source, handle)
+
+
+def _finalize_sherpa_dir(dest: Path, profile: dict) -> None:
+    import shutil
+
+    from local_mt import sha256_file
+
+    names = [profile["model_filename"], *profile.get("model_alternates", [])]
+    model = find_named(dest, names)
+    tokens = find_named(dest, [profile["tokens_filename"]])
+    if model is None or tokens is None:
+        raise FileNotFoundError(f"incomplete sherpa download in {dest}")
+    canonical_tokens = dest / profile["tokens_filename"]
+    if tokens.resolve() != canonical_tokens.resolve():
+        shutil.copy2(tokens, canonical_tokens)
+    kept = model
+    if model.name != profile["model_filename"] and profile["model_filename"] not in profile.get(
+        "model_alternates", []
+    ):
+        canonical = dest / profile["model_filename"]
+        if model.resolve() != canonical.resolve():
+            shutil.copy2(model, canonical)
+            kept = canonical
+    for path, sha in ((kept, profile.get("sha256")), (canonical_tokens, profile.get("tokens_sha256"))):
+        if sha and sha256_file(path).lower() != sha.lower():
+            path.unlink(missing_ok=True)
+            raise RuntimeError(f"sha256 mismatch for {path.name}")
+
+
+def _sherpa_from_hf(profile: dict, dest: Path) -> None:
+    hf_snapshot(
+        profile["huggingface_id"],
+        local_dir=str(dest),
+        allow_patterns=profile["allow_patterns"],
+    )
+
+
+def _sherpa_modelscope_http(model_id: str, profile: dict, dest: Path, proxy: str) -> None:
+    from local_mt import download
+
+    dest.mkdir(parents=True, exist_ok=True)
+    files = ((profile["model_filename"], profile.get("sha256")), (profile["tokens_filename"], profile.get("tokens_sha256")))
+    for name, sha in files:
+        sources = [
+            f"https://www.modelscope.cn/models/{model_id}/resolve/master/{name}",
+            f"https://modelscope.cn/models/{model_id}/resolve/master/{name}",
+        ]
+        download(sources, dest / name, sha256=sha, proxy=proxy, first_connect_timeout=8)
+
+
+def _sherpa_from_modelscope(profile: dict, dest: Path, proxy: str) -> None:
+    last: Exception | None = None
+    for model_id in profile["modelscope_ids"]:
+        try:
+            try:
+                from modelscope import snapshot_download
+            except Exception:
+                _sherpa_modelscope_http(model_id, profile, dest, proxy)
+            else:
+                try:
+                    snapshot_download(
+                        model_id,
+                        local_dir=str(dest),
+                        allow_patterns=profile["allow_patterns"],
+                    )
+                except TypeError:
+                    snapshot_download(model_id, local_dir=str(dest))
+            return
+        except Exception as exc:
+            last = exc
+            log.warning("ModelScope %s failed: %s", model_id, exc)
+    if last is None:
+        raise RuntimeError("no ModelScope id for sherpa model")
+    raise last
+
+
+def _sherpa_from_github(profile: dict, dest: Path, proxy: str) -> None:
+    from local_mt import download
+
+    dest.mkdir(parents=True, exist_ok=True)
+    archive = dest / profile["github_asset"]
+    download(
+        _github_release_sources(profile["github_asset"]),
+        archive,
+        proxy=proxy,
+        first_connect_timeout=8,
+    )
+    try:
+        _extract_archive(archive, dest)
+    finally:
+        archive.unlink(missing_ok=True)
+
+
+def download_sherpa(model_key: str | None, hub: str = "ms", proxy: str = "system") -> str:
+    model_key = normalize_sherpa_model_key(model_key)
+    profile = sherpa_profile(model_key)
+    dest = sherpa_model_dir(model_key)
+    if is_asr_cached("sherpa", model_key, hub):
+        return str(dest)
+    errors = []
+    steps = ["ms", "hf", "github"] if hub != "hf" else ["hf", "ms", "github"]
+    for step in steps:
+        try:
+            if step == "ms":
+                _sherpa_from_modelscope(profile, dest, proxy)
+            elif step == "hf":
+                _sherpa_from_hf(profile, dest)
+            else:
+                _sherpa_from_github(profile, dest, proxy)
+            _finalize_sherpa_dir(dest, profile)
+            if is_asr_cached("sherpa", model_key, hub):
+                (dest / "source.txt").write_text(step, encoding="utf-8")
+                log.info("Sherpa model ready: %s via %s", model_key, step)
+                return str(dest)
+        except Exception as exc:
+            log.warning("sherpa %s via %s failed: %s", model_key, step, exc)
+            errors.append(f"{step}: {exc}")
+    raise RuntimeError(f"Sherpa model {model_key} download failed: {'; '.join(errors)}")
+
+
+def download_asr(engine, model_size="medium", hub="ms", proxy="system", cancel=None):
+    """Download an ASR model; with `cancel`, run in a child process that is killed when it is set."""
+    if cancel is not None:
+        import download_worker
+
+        download_worker.run(engine, model_size, hub, proxy, cancel)
+        return
+    _download_asr(engine, model_size, hub, proxy)
+
+
+def _download_asr(engine, model_size, hub, proxy):
+    ensure_download_truststore()
     resolved = str(MODELS_DIR.resolve())
     ms_cache = os.path.join(resolved, "modelscope")
     hf_cache = os.path.join(resolved, "huggingface", "hub")
     with _proxy_env(proxy):
-        if engine == "funasr" or engine in FUNASR_LEGACY_ENGINE_ALIASES:
-            model_key = (
-                FUNASR_LEGACY_ENGINE_ALIASES[engine]
-                if engine in FUNASR_LEGACY_ENGINE_ALIASES
-                else normalize_funasr_model_key(model_size)
-            )
+        if engine == "sherpa":
+            download_sherpa(model_size, hub=hub, proxy=proxy)
+        elif engine == "funasr" or engine in FUNASR_LEGACY_ENGINE_ALIASES:
+            _, model_key = normalize_asr_engine_selection(engine, model_size)
             if hub == "ms":
                 from modelscope import snapshot_download
 
@@ -690,49 +1185,25 @@ def download_asr(engine, model_size="medium", hub="ms", proxy="system"):
                 log.info(f"Downloading {model_id} from ModelScope...")
                 snapshot_download(model_id=model_id, cache_dir=ms_cache)
             else:
-                from huggingface_hub import snapshot_download
-
                 model_id = funasr_model_id(model_key, "hf")
                 log.info(f"Downloading {model_id} from HuggingFace...")
-                snapshot_download(repo_id=model_id, cache_dir=hf_cache)
+                hf_snapshot(model_id, cache_dir=hf_cache)
             funasr_dir = get_local_model_path("funasr", hub=hub, funasr_model=model_key)
             neutralize_funasr_requirements(funasr_dir)
             if funasr_dir and funasr_profile(model_key)["family"] == "funasr-nano":
                 ensure_qwen_weights(funasr_dir, hub=hub)
         elif engine == "anime-whisper":
-            # HF-only, ignore hub setting
-            from huggingface_hub import snapshot_download
-
+            # HF-only
             model_id = ASR_MODEL_IDS[engine]
             log.info(f"Downloading {model_id} from HuggingFace...")
-            snapshot_download(repo_id=model_id, cache_dir=hf_cache)
+            hf_snapshot(model_id, cache_dir=hf_cache)
         elif engine == "whisper":
             if model_size not in _WHISPER_SIZES:
                 raise ValueError(f"Invalid local faster-whisper model: {model_size}")
-            from huggingface_hub import snapshot_download
-
-            model_id = f"Systran/faster-whisper-{model_size}"
+            model_id = whisper_repo(model_size)
             log.info(f"Downloading {model_id} from HuggingFace...")
-            snapshot_download(repo_id=model_id, cache_dir=hf_cache)
+            hf_snapshot(model_id, cache_dir=hf_cache)
     log.info(f"ASR model downloaded: {engine}")
-
-
-def download_asr_direct(model_id, hub="hf", proxy="system"):
-    resolved = str(MODELS_DIR.resolve())
-    with _proxy_env(proxy):
-        if hub == "ms":
-            from modelscope import snapshot_download
-
-            ms_cache = os.path.join(resolved, "modelscope")
-            log.info(f"Downloading {model_id} from ModelScope...")
-            snapshot_download(model_id=model_id, cache_dir=ms_cache)
-        else:
-            from huggingface_hub import snapshot_download
-
-            hf_cache = os.path.join(resolved, "huggingface", "hub")
-            log.info(f"Downloading {model_id} from HuggingFace...")
-            snapshot_download(repo_id=model_id, cache_dir=hf_cache)
-    log.info(f"ASR model downloaded: {model_id}")
 
 
 def neutralize_funasr_requirements(model_dir) -> None:
@@ -777,39 +1248,153 @@ def format_size(size_bytes: int) -> str:
         return f"{size_bytes / (1024**3):.2f} GB"
 
 
-def get_cache_entries():
-    """Scan ./models/ for cached models."""
-    entries = []
+def _storage_root(path: Path) -> Path:
+    if path.parent.name == "snapshots":
+        return path.parent.parent
+    return path
+
+
+def _in_use_key(settings: dict) -> tuple:
+    engine, funasr_model = normalize_asr_engine_selection(
+        settings.get("asr_engine", DEFAULT_ASR_ENGINE), settings.get("funasr_model")
+    )
+    if engine == "funasr":
+        return ("funasr", normalize_funasr_model_key(funasr_model))
+    if engine == "sherpa":
+        return ("sherpa", normalize_sherpa_model_key(settings.get("sherpa_model")))
+    if engine == "whisper":
+        size = settings.get("whisper_model_size", "medium")
+        local = resolve_custom_whisper_model(size)
+        return ("whisper-local", local) if local else ("whisper", size)
+    return (engine, None)
+
+
+def scan_storage(settings: dict | None = None) -> list[dict]:
+    """Cached models under MODELS_DIR with in-use and duplicate flags.
+
+    Each entry: name, path (deletable root), kind, key, hub, in_use, duplicate.
+    A model cached from both hubs keeps the copy matching the current hub;
+    the other copy is flagged duplicate.
+    """
+    from local_mt import llm_dir
+
+    settings = settings or {}
+    hub = settings.get("hub", "ms")
+    current = _in_use_key(settings)
     hf_base = MODELS_DIR / "huggingface" / "hub"
     torch_base = MODELS_DIR / "torch" / "hub"
+    entries = []
 
     for entry in _CACHE_MODELS:
-        if len(entry) == 3:
-            name, engine, model_key = entry
-        else:
-            name, engine = entry
-            model_key = None
+        name, engine = entry[0], entry[1]
+        model_key = entry[2] if len(entry) == 3 else None
+        key = (engine, model_key)
+        copies = {}
         ms_org, ms_model = asr_model_id(engine, "ms", model_key).split("/")
-        hf_org, hf_model = asr_model_id(engine, "hf", model_key).split("/")
         ms_path = _ms_model_path(ms_org, ms_model)
-        hf_path = hf_base / f"models--{hf_org}--{hf_model}"
         if ms_path.exists():
-            entries.append((f"{name} (ModelScope)", ms_path))
+            copies["ms"] = _storage_root(ms_path)
+        hf_org, hf_model = asr_model_id(engine, "hf", model_key).split("/")
+        hf_path = hf_base / f"models--{hf_org}--{hf_model}"
         if hf_path.exists():
-            entries.append((f"{name} (HuggingFace)", hf_path))
+            copies["hf"] = hf_path
+        keep = hub if hub in copies else next(iter(copies), None)
+        for h, path in copies.items():
+            entries.append({
+                "name": name, "path": path, "kind": "asr", "key": key, "hub": h,
+                "in_use": key == current and h == keep,
+                "duplicate": len(copies) > 1 and h != keep,
+            })
 
     for size in _WHISPER_SIZES:
-        hf_path = hf_base / f"models--Systran--faster-whisper-{size}"
+        hf_path = hf_base / ("models--" + whisper_repo(size).replace("/", "--"))
         if hf_path.exists() and is_asr_cached("whisper", size, "hf"):
-            entries.append((f"Whisper {size}", hf_path))
+            entries.append({
+                "name": f"Whisper {size}", "path": hf_path, "kind": "asr", "key": ("whisper", size),
+                "hub": "hf", "in_use": current == ("whisper", size), "duplicate": False,
+            })
 
     for item in list_local_faster_whisper_models():
-        entries.append((f"Whisper Local: {item['name']}", Path(item["path"])))
+        entries.append({
+            "name": f"Whisper: {item['name']}", "path": Path(item["path"]), "kind": "asr",
+            "key": ("whisper-local", item["path"]), "hub": "local",
+            "in_use": current == ("whisper-local", item["path"]), "duplicate": False,
+        })
+
+    for model_key, profile in SHERPA_MODELS.items():
+        root = sherpa_model_dir(model_key)
+        if root.is_dir() and is_asr_cached("sherpa", model_key):
+            source = "local"
+            marker = root / "source.txt"
+            if marker.is_file():
+                source = marker.read_text(encoding="utf-8").strip() or "local"
+            entries.append({
+                "name": profile["display_name"],
+                "path": root,
+                "kind": "asr",
+                "key": ("sherpa", model_key),
+                "hub": source,
+                "in_use": current == ("sherpa", model_key),
+                "duplicate": False,
+            })
+
+    onnx_vad = silero_onnx_path()
+    if _silero_onnx_ready(onnx_vad):
+        entries.append({
+            "name": "Silero VAD",
+            "path": onnx_vad.parent,
+            "kind": "vad",
+            "key": ("silero-onnx", None),
+            "hub": "onnx",
+            "in_use": True,
+            "duplicate": False,
+        })
 
     if torch_base.exists():
         for d in sorted(torch_base.glob("snakers4_silero-vad*")):
             if d.is_dir():
-                entries.append(("Silero VAD", d))
+                entries.append({
+                    "name": "Silero VAD", "path": d, "kind": "vad", "key": ("silero", None),
+                    "hub": "torch", "in_use": not _silero_onnx_ready(), "duplicate": False,
+                })
                 break
 
+    models = settings.get("models") or []
+    active = settings.get("active_model", 0)
+    local_active = models[active].get("local") if 0 <= active < len(models) else None
+    llm = llm_dir()
+    for d in sorted((llm / "gguf").glob("*")) if (llm / "gguf").is_dir() else []:
+        if d.is_dir() and any(d.glob("*.gguf")):
+            entries.append({
+                "name": f"LLM: {d.name}", "path": d, "kind": "llm", "key": ("llm", d.name),
+                "hub": "local", "in_use": d.name == local_active, "duplicate": False,
+            })
+    if (llm / "bin").is_dir() and any((llm / "bin").iterdir()):
+        entries.append({
+            "name": "llama.cpp", "path": llm / "bin", "kind": "llm", "key": ("llm", "server"),
+            "hub": "local", "in_use": bool(local_active), "duplicate": False,
+        })
+
+    import asr_runtime
+
+    whisper_active = settings.get("asr_engine") == "whisper"
+    on_gpu = str(settings.get("asr_device", "")).startswith("cuda")
+    for pack, name in (("whisper", "faster-whisper"), ("cuda", "CUDA (cuBLAS, cuDNN)")):
+        if asr_runtime.installed(pack):
+            entries.append({
+                "name": name, "path": asr_runtime.pack_dir(pack), "kind": "runtime", "key": ("runtime", pack),
+                "hub": "PyPI", "in_use": whisper_active and (pack == "whisper" or on_gpu), "duplicate": False,
+            })
+
     return entries
+
+
+def delete_storage_entry(entry: dict) -> None:
+    import shutil
+
+    path = Path(entry["path"]).resolve()
+    root = MODELS_DIR.resolve()
+    if root not in path.parents:
+        raise ValueError(f"refusing to delete outside models dir: {path}")
+    shutil.rmtree(path)
+    log.info(f"Deleted model cache: {path}")

@@ -26,12 +26,11 @@ class AnimeWhisperEngine:
         model = local or MODEL_ID
 
         dtype = torch.float16 if device.startswith("cuda") else torch.float32
-        self._device = device
         self._pipe = pipeline(
             "automatic-speech-recognition",
             model=model,
             device=device,
-            dtype=dtype,
+            torch_dtype=dtype,
             chunk_length_s=30.0,
             batch_size=1,
         )
@@ -39,27 +38,9 @@ class AnimeWhisperEngine:
         log.info(f"AnimeWhisper loaded from {model} on {device}")
 
     def set_language(self, language: str):
-        # Model is Japanese-only; ignore attempts to change
         if language not in ("auto", "ja", None):
             log.info(f"AnimeWhisper is Japanese-only, ignoring language={language}")
         self.language = "ja"
-
-    def to_device(self, device: str):
-        try:
-            import torch
-
-            model = self._pipe.model
-            if device == "cpu":
-                model.to("cpu", dtype=torch.float32)
-            else:
-                model.to(device, dtype=torch.float16)
-            self._pipe.device = model.device
-            self._device = device
-            log.info(f"AnimeWhisper moved to {device}")
-            return True
-        except Exception as e:
-            log.warning(f"AnimeWhisper to_device failed: {e}")
-            return False
 
     def unload(self):
         if hasattr(self, "_pipe") and self._pipe is not None:
@@ -70,7 +51,7 @@ class AnimeWhisperEngine:
             self._pipe = None
 
     def transcribe(self, audio: np.ndarray) -> dict | None:
-        """Transcribe audio segment (float32, 16kHz mono)."""
+        """audio: float32, 16kHz mono."""
         if audio.dtype != np.float32:
             audio = audio.astype(np.float32)
 
@@ -84,7 +65,7 @@ class AnimeWhisperEngine:
                     "language": "Japanese",
                     "task": "transcribe",
                     "do_sample": False,
-                    "num_beams": 5,
+                    "num_beams": 1,
                     "no_repeat_ngram_size": 5,
                     "repetition_penalty": 1.0,
                 },
