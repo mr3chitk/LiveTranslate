@@ -24,7 +24,7 @@ if(use_crispasr):
     _BIN_GITHUB_PATTERN = "crispasr-windows-x86_64-vulkan.zip"
     _DEFAULT_BACKEND    = "cohere_v2" # cohere_v2 / haas / parakeet / ...
     _DEFAULT_MODEL      = "cstr/cohere-transcribe-2.0-GGUF:cohere-transcribe-2-q6_k.gguf"
-    _DEFAULT_DIARIZE    = "pyannote" # foxnose / pyannote / sortformer / ...
+    _DEFAULT_DIARIZE    = "" # foxnose / pyannote / sortformer / ...
     _STABLE_ENV         = True
 else:
     _BIN_FOLDER         = Path(__file__).resolve().parent / "speech.cpp"
@@ -32,7 +32,7 @@ else:
     _BIN_GITHUB_API     = "https://api.github.com/repos/nyosegawa/speech.cpp/releases/latest"
     _BIN_GITHUB_PATTERN = "-windows-x64-vulkan.zip"
     _DEFAULT_MODEL      = "cohere-transcribe-2.0:q6_k" # haas-ja-v1.0 / parakeet-tdt_ctc-0.6b-ja /...
-    _DEFAULT_DIARIZE    = "nemotron-3-diarization"
+    _DEFAULT_DIARIZE    = "" # nemotron-3-diarization
 
 _DEFAULT_PORT = 8766
 _DEFAULT_URL = f"http://127.0.0.1:{_DEFAULT_PORT}"
@@ -123,11 +123,9 @@ class GGUFEngine:
     def __init__(
         self,
         timeout=15.0,
-        diarize=False,
     ):
         self._url = _DEFAULT_URL.rstrip("/") + "/v1/audio/transcriptions"
         self._health_url = _DEFAULT_URL.rstrip("/") + "/health"
-        self._diarize = diarize
         # trust_env=False bypasses the system / HTTP(S)_PROXY: the URL points
         # straight at a localhost backend, and routing localhost through a proxy
         # returns a non-JSON error page instead of connecting.
@@ -152,7 +150,7 @@ class GGUFEngine:
                 "--port",
                 str(_DEFAULT_PORT),
             ]
-            if self._diarize:
+            if _DEFAULT_DIARIZE:
                 serve_args += ["silero-vad", str(_DEFAULT_DIARIZE)]
                 log.info(f"Speaker diarization: {_DEFAULT_DIARIZE}.")
         elif _BIN_EXE == "crispasr.exe":
@@ -171,7 +169,7 @@ class GGUFEngine:
                 "--port",
                 str(_DEFAULT_PORT),
             ]
-            if self._diarize:
+            if _DEFAULT_DIARIZE:
                 serve_args += ["--diarize",
                                "--diarize-method", str(_DEFAULT_DIARIZE),
                                "--diarize-embedder", "auto",
@@ -284,13 +282,13 @@ class GGUFEngine:
         # returned; fall back to plain json otherwise. `chunking_strategy` is
         # required by the backend whenever `response_format=diarized_json`.
         if _BIN_EXE == "speech.exe":
-            if self._diarize:
+            if _DEFAULT_DIARIZE:
                 payload["response_format"] = "diarized_json"
                 payload["chunking_strategy"] = "auto"
             else:
                 payload["response_format"] = "json"
         elif _BIN_EXE == "crispasr.exe":
-            if self._diarize:
+            if _DEFAULT_DIARIZE:
                 payload["response_format"] = "diarized_json"
                 payload["diarize"] = "true"
                 payload["diarize_method"] = str(_DEFAULT_DIARIZE)

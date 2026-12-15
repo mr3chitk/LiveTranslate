@@ -1,13 +1,10 @@
 # WHAT'S NEW?
 - FireredVAD (to handle noisy enviroments)
   - Note: Current FireredVAD uses a custom scaler (VADProcessor._FIRERED_INPUT_SCALER), which works better on my machine.
+  - Note: if you use FireredVAD, better change chunk_duration: 0.025 in config.yaml (native chunk)
 - speech.cpp/crispasr GGUF backends
-- Length-based subtitle timing for SubtitleWindow so you can read subtitles casually (HOLD_MIN_MS,HOLD_CHAR_MS in subtitle_window.py)
-- Reset device quickly with "Run/Stop" button
-- OLD: Artifact filter, FasterWhisper hotwords/initial prompt in config.yaml
-- OLD: Better whisper and misc configs (no sloppy subtitle y axis, int8 by default, no fallback temps, no_repeat_ngram_size=5,...)
 - Recommended model is cohere_v2. Configs are in asr_gguf.py.
-- Recommended translator is any 30b MOE,plamo-3,HyMT3,Nemotron e4b. If you have low prefill, reduce context_window to 0.
+- Recommended translator is any plamo-3,30b MOE,HyMT3,Nemotron e4b. If you have low prefill, reduce context_window to 0.
 
 # LiveTranslate
 

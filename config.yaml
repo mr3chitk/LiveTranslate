@@ -5,14 +5,12 @@ audio:
   device: null
   # Sample rate for capture
   sample_rate: 16000
-  # Audio chunk duration in seconds for VAD processing (32ms = Silero VAD native window)
+  # Audio chunk duration in seconds for VAD processing (32ms = Silero VAD native window, 25ms for FireredVad)
   chunk_duration: 0.032
 
 asr:
   # ASR engine: sherpa, whisper, funasr, anime-whisper, gguf (fork: speech.cpp / CrispASR)
   asr_engine: "sherpa"
-  # gguf speaker diarization: NOTE: speech.cpp backend requires a silero-vad pass which will affect accuracy, use crispasr backend
-  gguf_diarize: false
   # sherpa-onnx model: sensevoice-int8, paraformer-zh-int8
   sherpa_model: "sensevoice-int8"
   # Model size: tiny, base, small, medium, large-v3, large-v3-turbo
@@ -42,7 +40,7 @@ translation:
   api_key: ""
   model: "deepseek-flash"
   # Target language for translation
-  target_language: "zh"
+  target_language: "en"
   # Source language hint (auto = detect from ASR)
   source_language: "auto"
   # Context window size (number of recent translations to include)
@@ -50,6 +48,6 @@ translation:
   # Max tokens for translation response
   max_tokens: 256
   # Temperature
-  temperature: 0.3
+  temperature: 0.0
   # Enable streaming output
   streaming: true

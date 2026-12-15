@@ -543,9 +543,7 @@ class LiveTranslateApp:
         if config.get("engine_type") == "gguf":
             from asr_gguf import GGUFEngine
 
-            engine = GGUFEngine(
-                diarize=bool(config.get("gguf_diarize", False)),
-            )
+            engine = GGUFEngine()
             language = config.get("language")
             if language:
                 engine.set_language(language)
@@ -780,7 +778,6 @@ class LiveTranslateApp:
             ),
             "display_name": display_name,
             "remote_asr_url": remote_asr_url,
-            "gguf_diarize": self._config["asr"].get("gguf_diarize", False),
         }
         target_state = {
             "type": engine_type,
