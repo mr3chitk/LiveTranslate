@@ -5,6 +5,8 @@
 - speech.cpp/crispasr GGUF backends
   - Recommended model is cohere_v2. Configs are in asr_gguf.py.
   - Recommended local translator is any plamo-3,30b MOE,HyMT3,Nemotron e4b. If you have low prefill, reduce context_window to 0.
+- Add back scripts to let you install and run app directly from source with python.
+  - Current gguf configs has no gui. Releases were never tested and will likely be outdated soon.
 - WARN: longest speech should be fixed (REC: 10s) or you will face significant accuracy drop on any ASR (upstream issue).
 
 # LiveTranslate
