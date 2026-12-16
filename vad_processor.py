@@ -144,7 +144,7 @@ class VADProcessor:
         self._was_trimmed = False
 
         # Keeps onset consonants that precede the VAD trigger.
-        self._pre_speech_chunks = 3
+        self._pre_speech_chunks = 5
         self._pre_buffer = collections.deque(maxlen=self._pre_speech_chunks)
 
         self._silence_mode = "auto"
