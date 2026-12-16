@@ -15,38 +15,105 @@ import numpy as np
 
 log = logging.getLogger("LiveTranslate.ASR.GGUF")
 
-use_crispasr = True # True / False
-if(use_crispasr):
-    # NOTE: ATM, -m auto is buggy for cohere_v2, we use -hfr as alternative
-    _BIN_FOLDER         = Path(__file__).resolve().parent / "crispasr"
-    _BIN_EXE            = "crispasr.exe"
-    _BIN_GITHUB_API     = "https://api.github.com/repos/CrispStrobe/CrispASR/releases/latest"
-    _BIN_GITHUB_PATTERN = "crispasr-windows-x86_64-vulkan.zip"
-    _DEFAULT_BACKEND    = "cohere_v2" # cohere_v2 / haas / parakeet / ...
-    _DEFAULT_MODEL      = "cstr/cohere-transcribe-2.0-GGUF:cohere-transcribe-2-q6_k.gguf"
-    _DEFAULT_DIARIZE    = "" # foxnose / pyannote / sortformer / ...
-    _STABLE_ENV         = True
-else:
-    _BIN_FOLDER         = Path(__file__).resolve().parent / "speech.cpp"
-    _BIN_EXE            = "speech.exe"
-    _BIN_GITHUB_API     = "https://api.github.com/repos/nyosegawa/speech.cpp/releases/latest"
-    _BIN_GITHUB_PATTERN = "-windows-x64-vulkan.zip"
-    _DEFAULT_MODEL      = "cohere-transcribe-2.0:q6_k" # haas-ja-v1.0 / parakeet-tdt_ctc-0.6b-ja /...
-    _DEFAULT_DIARIZE    = "" # nemotron-3-diarization
+_BIN_ROOT = Path(__file__).resolve().parent
+
+# Per-backend binaries / release sources (referenced by GGUF_MODELS below).
+_CRISPASR_BIN_FOLDER     = _BIN_ROOT / "crispasr"
+_CRISPASR_BIN_EXE        = "crispasr.exe"
+_CRISPASR_GITHUB_API     = "https://api.github.com/repos/CrispStrobe/CrispASR/releases/latest"
+_CRISPASR_GITHUB_PATTERN = "crispasr-windows-x86_64-vulkan.zip"
+_SPEECHCPP_BIN_FOLDER     = _BIN_ROOT / "speech.cpp"
+_SPEECHCPP_BIN_EXE        = "speech.exe"
+_SPEECHCPP_GITHUB_API     = "https://api.github.com/repos/nyosegawa/speech.cpp/releases/latest"
+_SPEECHCPP_GITHUB_PATTERN = "-windows-x64-vulkan.zip"
 
 _DEFAULT_PORT = 8766
 _DEFAULT_URL = f"http://127.0.0.1:{_DEFAULT_PORT}"
 
 
-def _ensure_gguf_bin(force_dl: bool = False) -> Path:
-    """Make sure the selected backend binaries exist.
+# Fork: selectable GGUF models. Each entry pins the backend binary
+# (crispasr.exe / speech.exe), the backend variant (crispasr only), the model
+# argument passed to the server and the diarization model. "id" is what gets
+# stored in user_settings.json (asr_engine); "display" is what the engine
+# list shows.
+GGUF_MODELS = [
+    {
+        "id": "gguf:crispasr:cohere2:q6_k",
+        "display": "crispasr:cohere2:q6_k",
+        "bin_folder": _CRISPASR_BIN_FOLDER,
+        "bin_exe": _CRISPASR_BIN_EXE,
+        "github_api": _CRISPASR_GITHUB_API,
+        "github_pattern": _CRISPASR_GITHUB_PATTERN,
+        "backend": "cohere_v2",
+        "model": "cstr/cohere-transcribe-2.0-GGUF:cohere-transcribe-2-q6_k.gguf",
+        "diarize": "",  # foxnose / pyannote / sortformer / ...
+    },
+    {
+        "id": "gguf:crispasr:haas:q8_0",
+        "display": "crispasr:haas:q8_0",
+        "bin_folder": _CRISPASR_BIN_FOLDER,
+        "bin_exe": _CRISPASR_BIN_EXE,
+        "github_api": _CRISPASR_GITHUB_API,
+        "github_pattern": _CRISPASR_GITHUB_PATTERN,
+        "backend": "haas",
+        "model": "cstr/Haas-ja-v1.0-GGUF:haas-ja-v1.0-q8_0.gguf",
+        "diarize": "",  # foxnose / pyannote / sortformer / ...
+    },
+    {
+        "id": "gguf:speech.cpp:cohere2:q6_k",
+        "display": "speech.cpp:cohere2:q6_k",
+        "bin_folder": _SPEECHCPP_BIN_FOLDER,
+        "bin_exe": _SPEECHCPP_BIN_EXE,
+        "github_api": _SPEECHCPP_GITHUB_API,
+        "github_pattern": _SPEECHCPP_GITHUB_PATTERN,
+        "backend": None,
+        "model": "cohere-transcribe-2.0:q6_k",  # haas-ja-v1.0 / parakeet-tdt_ctc-0.6b-ja /...
+        "diarize": "",  # nemotron-3-diarization
+    },
+    {
+        "id": "gguf:speech.cpp:haas:q8_0",
+        "display": "speech.cpp:haas:q8_0",
+        "bin_folder": _SPEECHCPP_BIN_FOLDER,
+        "bin_exe": _SPEECHCPP_BIN_EXE,
+        "github_api": _SPEECHCPP_GITHUB_API,
+        "github_pattern": _SPEECHCPP_GITHUB_PATTERN,
+        "backend": None,
+        "model": "haas-ja-v1.0:q8_0",
+        "diarize": "",  # nemotron-3-diarization
+    },
+]
+
+
+def is_gguf_engine(engine: str | None) -> bool:
+    """True for the legacy plain "gguf" id and any GGUF model selection."""
+    return engine == "gguf" or str(engine or "").startswith("gguf:")
+
+
+def gguf_engine_options() -> list:
+    """(engine-id, display-name) pairs for the ASR engine selection list."""
+    return [(m["id"], m["display"]) for m in GGUF_MODELS]
+
+
+def gguf_model_entry(model_id: str | None) -> dict:
+    """Look up a GGUF model entry; unknown/legacy ids fall back to the first."""
+    if model_id and model_id != "gguf":
+        for m in GGUF_MODELS:
+            if m["id"] == model_id:
+                return m
+    return GGUF_MODELS[0]
+
+
+def _ensure_gguf_bin(entry: dict, force_dl: bool = False) -> Path:
+    """Make sure the model entry's backend binaries exist.
     """
-    exe = _BIN_FOLDER / _BIN_EXE
+    bin_folder = entry["bin_folder"]
+    bin_exe = entry["bin_exe"]
+    exe = bin_folder / bin_exe
     if exe.exists() and not force_dl:
         return exe
 
-    _BIN_FOLDER.mkdir(parents=True, exist_ok=True)
-    log.info(f"GGUF: downloading latest release into {_BIN_FOLDER}")
+    bin_folder.mkdir(parents=True, exist_ok=True)
+    log.info(f"GGUF: downloading latest release into {bin_folder}")
 
     tmp_dir = None
     try:
@@ -60,18 +127,18 @@ def _ensure_gguf_bin(force_dl: bool = False) -> Path:
 
         # Fetch the release asset URL (skips the JSON body).
         req = urllib.request.Request(
-            _BIN_GITHUB_API, headers={"Accept": "application/vnd.github+json"}
+            entry["github_api"], headers={"Accept": "application/vnd.github+json"}
         )
         download_url = None
         with urllib.request.urlopen(req, timeout=30) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             for asset in data.get("assets", []):
-                if _BIN_GITHUB_PATTERN in asset["browser_download_url"]:
+                if entry["github_pattern"] in asset["browser_download_url"]:
                     download_url = asset["browser_download_url"]
                     break
         if not download_url:
             raise FileNotFoundError(
-                f"Release asset '{_BIN_GITHUB_PATTERN}' not found in latest release"
+                f"Release asset '{entry['github_pattern']}' not found in latest release"
             )
 
         with urllib.request.urlopen(download_url, timeout=600) as src, open(
@@ -84,11 +151,11 @@ def _ensure_gguf_bin(force_dl: bool = False) -> Path:
             with zipfile.ZipFile(zip_path) as zf:
                 names = zf.namelist()
                 exe_name = next(
-                    (name for name in names if PurePosixPath(name).name.lower() == _BIN_EXE),
+                    (name for name in names if PurePosixPath(name).name.lower() == bin_exe),
                     None,
                 )
                 if exe_name is None:
-                    raise FileNotFoundError(f"{_BIN_EXE} was not found in the ZIP file")
+                    raise FileNotFoundError(f"{bin_exe} was not found in the ZIP file")
                 folder = PurePosixPath(exe_name).parent
                 for name in names:
                     member = PurePosixPath(name)
@@ -123,7 +190,10 @@ class GGUFEngine:
     def __init__(
         self,
         timeout=15.0,
+        model_id: str | None = None,
     ):
+        self._entry = gguf_model_entry(model_id)
+        log.info(f"GGUF model: {self._entry['display']} ({self._entry['model']})")
         self._url = _DEFAULT_URL.rstrip("/") + "/v1/audio/transcriptions"
         self._health_url = _DEFAULT_URL.rstrip("/") + "/health"
         # trust_env=False bypasses the system / HTTP(S)_PROXY: the URL points
@@ -137,46 +207,44 @@ class GGUFEngine:
         self._start_backend()
 
     def _start_backend(self):
-        exe = _ensure_gguf_bin()
+        entry = self._entry
+        exe = _ensure_gguf_bin(entry)
         env = os.environ.copy()
         log.info(f"Starting backend: {exe}")
-        if _BIN_EXE == "speech.exe":
+        if entry["bin_exe"] == "speech.exe":
             serve_args = [
                 str(exe),
                 "serve",
-                str(_DEFAULT_MODEL),
+                str(entry["model"]),
                 "--host",
                 "127.0.0.1",
                 "--port",
                 str(_DEFAULT_PORT),
             ]
-            if _DEFAULT_DIARIZE:
-                serve_args += ["silero-vad", str(_DEFAULT_DIARIZE)]
-                log.info(f"Speaker diarization: {_DEFAULT_DIARIZE}.")
-        elif _BIN_EXE == "crispasr.exe":
-            if _STABLE_ENV and _DEFAULT_BACKEND == "parakeet":
-                # disable unstable gap fill to stabilize decoding outputs
-                env["CRISPASR_GAP_FILL"] = "0"
+            if entry["diarize"]:
+                serve_args += ["silero-vad", str(entry["diarize"])]
+                log.info(f"Speaker diarization: {entry['diarize']}.")
+        elif entry["bin_exe"] == "crispasr.exe":
             serve_args = [
                 str(exe),
                 "--server",
                 "--backend",
-                str(_DEFAULT_BACKEND),
+                str(entry["backend"]),
                 "-hfr",
-                str(_DEFAULT_MODEL),
+                str(entry["model"]),
                 "--host",
                 "127.0.0.1",
                 "--port",
                 str(_DEFAULT_PORT),
             ]
-            if _DEFAULT_DIARIZE:
+            if entry["diarize"]:
                 serve_args += ["--diarize",
-                               "--diarize-method", str(_DEFAULT_DIARIZE),
+                               "--diarize-method", str(entry["diarize"]),
                                "--diarize-embedder", "auto",
                                "--sherpa-segment-model", "auto"]
-                log.info(f"Speaker diarization: {_DEFAULT_DIARIZE}.")
+                log.info(f"Speaker diarization: {entry['diarize']}.")
         else:
-            raise RuntimeError(f"Unsupported _BIN_EXE: {_BIN_EXE}")
+            raise RuntimeError(f"Unsupported bin_exe: {entry['bin_exe']}")
         self._proc = subprocess.Popen(
             serve_args,
             stdout=subprocess.DEVNULL,
@@ -258,7 +326,7 @@ class GGUFEngine:
         """
         self.unload()
         log.info("GGUF: force re-download binaries for update")
-        _ensure_gguf_bin(force_dl=True)
+        _ensure_gguf_bin(self._entry, force_dl=True)
         self._client = httpx.Client(
             timeout=httpx.Timeout(30.0, connect=5.0), trust_env=False
         )
@@ -281,22 +349,23 @@ class GGUFEngine:
         # Use diarized_json when diarization is enabled so per-speaker turns are
         # returned; fall back to plain json otherwise. `chunking_strategy` is
         # required by the backend whenever `response_format=diarized_json`.
-        if _BIN_EXE == "speech.exe":
-            if _DEFAULT_DIARIZE:
+        entry = self._entry
+        if entry["bin_exe"] == "speech.exe":
+            if entry["diarize"]:
                 payload["response_format"] = "diarized_json"
                 payload["chunking_strategy"] = "auto"
             else:
                 payload["response_format"] = "json"
-        elif _BIN_EXE == "crispasr.exe":
-            if _DEFAULT_DIARIZE:
+        elif entry["bin_exe"] == "crispasr.exe":
+            if entry["diarize"]:
                 payload["response_format"] = "diarized_json"
                 payload["diarize"] = "true"
-                payload["diarize_method"] = str(_DEFAULT_DIARIZE)
+                payload["diarize_method"] = str(entry["diarize"])
                 payload["diarize_embedder"] = "auto"
             else:
                 payload["response_format"] = "json"
         else:
-            raise RuntimeError(f"Unsupported _BIN_EXE: {_BIN_EXE}")
+            raise RuntimeError(f"Unsupported bin_exe: {entry['bin_exe']}")
 
         try:
             r = self._client.post(self._url, files=payload)
@@ -354,8 +423,10 @@ class GGUFEngine:
                                   substr_cap_len: int = 64) -> str:
         """Temporarily dedupe cohere_v2"""
         if(len(text) < trigger_len): return text
-        if((use_crispasr and _DEFAULT_BACKEND != "cohere_v2") or \
-           (not use_crispasr and _DEFAULT_MODEL.find("cohere-transcribe-2.0") < 0)): 
+        entry = self._entry
+        if entry["bin_exe"] == "crispasr.exe" and entry["backend"] != "cohere_v2":
+            return text
+        if entry["bin_exe"] == "speech.exe" and "cohere-transcribe-2.0" not in entry["model"]:
             return text
         result = []
         i = 0

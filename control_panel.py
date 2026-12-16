@@ -616,7 +616,10 @@ class ControlPanel(FluentWindow):
                 ]
             )
         engines.append(("remote-whisper", "Remote Whisper"))
-        engines.append(("gguf", "GGUF ASR"))  # fork: speech.cpp / CrispASR GGUF backends
+        # Fork: one engine-list entry per selectable GGUF model (crispasr / speech.cpp)
+        from asr_gguf import gguf_engine_options
+
+        engines.extend(gguf_engine_options())
         initial = s.get("asr_engine", "sherpa")
         if not engine_available(initial):
             initial = "sherpa"
@@ -916,7 +919,7 @@ class ControlPanel(FluentWindow):
         self._whisper_cuda_btn.setVisible(e == "whisper" and self._whisper_cuda_missing())
         self._row_sv_pad.setVisible(e == "funasr" and funasr_supports_padding(self._selected_funasr_model()))
         self._row_remote.setVisible(e == "remote-whisper")
-        self._row_gguf.setVisible(e == "gguf")
+        self._row_gguf.setVisible(str(e).startswith("gguf"))
         self._row_device.setVisible(e in ("whisper", "funasr", "anime-whisper") or (e == "sherpa" and self._sherpa_has_gpu()))
         self._update_whisper_size_label()
 
@@ -1003,8 +1006,11 @@ class ControlPanel(FluentWindow):
 
     def _download_gguf(self):
         """Fork feature: (re)download the GGUF backend binary / model."""
-        from asr_gguf import GGUFEngine
+        from asr_gguf import GGUFEngine, gguf_model_entry
 
+        # Resolve the model chosen in the engine list, so the right binary
+        # (crispasr / speech.cpp) gets fetched/restarted.
+        entry = gguf_model_entry(self._engine())
         engine = getattr(self._app, "_asr", None) if self._app else None
         if isinstance(engine, GGUFEngine):
             self._gguf_dl_btn.setEnabled(False)
@@ -1026,7 +1032,7 @@ class ControlPanel(FluentWindow):
         self._gguf_dl_btn.setEnabled(False)
         try:
             self._gguf_status.setText(t("gguf_downloading"))
-            _ensure_gguf_bin(True)
+            _ensure_gguf_bin(entry, True)
             self._gguf_status.setText(t("gguf_downloaded"))
         except Exception:
             self._gguf_status.setText("GGUF download failed")

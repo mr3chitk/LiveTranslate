@@ -540,10 +540,11 @@ class LiveTranslateApp:
             if language:
                 engine.set_language(language)
             return engine
-        if config.get("engine_type") == "gguf":
+        if str(config.get("engine_type") or "").startswith("gguf"):
             from asr_gguf import GGUFEngine
 
-            engine = GGUFEngine()
+            # engine_type carries the selected GGUF model id (or legacy "gguf")
+            engine = GGUFEngine(model_id=config.get("engine_type"))
             language = config.get("language")
             if language:
                 engine.set_language(language)
