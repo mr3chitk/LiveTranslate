@@ -104,7 +104,7 @@ class VADProcessor:
     default for backward compatibility.
     """
 
-    _FIRERED_INPUT_SCALER = 32767 / 2  # HACK: smaller custom rescaling + lower threshold, yields better results on some devices
+    _FIRERED_INPUT_SCALER = 32767 / 2  # HACK: smaller custom rescaling + lower threshold
 
     def __init__(
         self,
@@ -144,7 +144,7 @@ class VADProcessor:
         self._was_trimmed = False
 
         # Keeps onset consonants that precede the VAD trigger.
-        self._pre_speech_chunks = 5
+        self._pre_speech_chunks = 5 + 10 # HACK: pad extra for silent consonants
         self._pre_buffer = collections.deque(maxlen=self._pre_speech_chunks)
 
         self._silence_mode = "auto"

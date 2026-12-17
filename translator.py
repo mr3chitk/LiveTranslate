@@ -651,6 +651,7 @@ class Translator:
 
     @staticmethod
     def _check_repetition(text: str) -> bool:
+        return False # HACK: Disable repetition check, too many false signals
         if not text or len(text) < 40:
             return False
         for plen in range(8, len(text) // 2 + 1):
