@@ -564,6 +564,7 @@ class VADProcessor:
     def _flush_segment(self):
         if not self._speech_buffer:
             return None
+        '''
         if len(self._confidence_history) >= 4:
             effective_threshold = self.threshold if self.mode in ("silero", "firered") else 0.5
             voiced = sum(
@@ -578,6 +579,7 @@ class VADProcessor:
                 )
                 self._reset()
                 return None
+        '''
         segment = np.concatenate(self._speech_buffer)
         self._reset()
         return segment

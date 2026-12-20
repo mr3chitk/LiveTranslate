@@ -2,12 +2,12 @@
 - FireredVAD (to handle noisy enviroments)
   - Note: Current FireredVAD uses a custom scaler (VADProcessor._FIRERED_INPUT_SCALER), which works better on my machine.
   - Note: if you use FireredVAD, better change chunk_duration: 0.025 in config.yaml (native chunk)
-- speech.cpp/crispasr GGUF backends
+- speech.cpp/crispasr GGUF backends include streaming support
   - Recommended model is cohere_v2. Configs are in asr_gguf.py.
   - Recommended local translator is any plamo-3,30b MOE,HyMT3,Nemotron e4b. If you have low prefill, reduce context_window to 0.
 - Add back scripts to let you install and run app directly from source with python.
   - Releases were never tested and will likely be outdated soon.
-- WARN: longest speech should be fixed (REC: 10s) or you will face significant accuracy drop on any ASR (upstream issue).
+- WARN: for non stream models, longest speech should be set to 'fixed' (REC: 10s) or you will face significant accuracy drop on any ASR (upstream issue).
 
 # LiveTranslate
 

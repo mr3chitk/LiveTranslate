@@ -62,6 +62,7 @@ gguf_download_btn: "Download"
 gguf_downloading: "Downloading GGUF backend..."
 gguf_downloaded: "Downloaded"
 gguf_downloading_progress: "Downloading GGUF backend: {progress}%"
+gguf_extracting_progress: "Extracting GGUF backend: {progress}%"
 silence_auto: "Auto"
 silence_fixed: "Fixed"
 

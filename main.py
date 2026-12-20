@@ -95,6 +95,12 @@ from paths import bundle_dir, logs_dir, transcripts_dir
 
 _NO_PENDING = object()
 
+# Streaming ASR (speech.cpp realtime WebSocket): terminators that mark the end
+# of a settled sentence in the current utterance, and a length guard so an
+# unterminated tail is still translated before the VAD commit flush.
+_STREAM_SENTENCE_ENDS = ("。", ".", "！", "!", "？", "?", "、", "，", ",", "；", ";")
+_STREAM_FORCE_CHARS = 100
+
 _EXPECTED_TRANSLATE_ERRORS = (
     openai.APIConnectionError,
     openai.APITimeoutError,
@@ -212,6 +218,19 @@ class _MemoryWarningRelay(QObject):
 
 
 class LiveTranslateApp:
+    @property
+    def _audio_rate(self) -> int:
+        """Capture pipeline sample rate.
+
+        Every sample-count <-> seconds conversion must use this, not a
+        hardcoded 16 kHz: AudioCapture resamples to config audio.sample_rate,
+        so durations/trim math would be wrong at any other rate.
+        """
+        try:
+            return int(self._config["audio"]["sample_rate"]) or 16000
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return 16000
+
     def __init__(self, config):
         self._config = config
         self._running = False
@@ -544,12 +563,41 @@ class LiveTranslateApp:
             from asr_gguf import GGUFEngine
 
             # engine_type carries the selected GGUF model id (or legacy "gguf")
-            engine = GGUFEngine(model_id=config.get("engine_type"))
+            engine = GGUFEngine(
+                model_id=config.get("engine_type"),
+                sample_rate=config.get("sample_rate", 16000),
+            )
             language = config.get("language")
             if language:
                 engine.set_language(language)
+            self._attach_stream_callbacks(engine)
             return engine
         return self._load_asr_client(config)
+
+    def _attach_stream_callbacks(self, engine):
+        """Route realtime-stream events into the ASR queue (single-threaded state).
+
+        Registered on the engine (not just the current session) so the
+        callbacks survive reload_speech(), which starts a fresh stream session.
+        """
+        engine.set_stream_callbacks(
+            on_delta=self._stream_on_delta,
+            on_completed=self._stream_on_completed,
+            on_flush=self._stream_on_flush,
+        )
+
+    def _stream_on_delta(self, text):
+        self._enqueue_asr("stream_delta", text)
+
+    def _stream_on_completed(self, text):
+        self._enqueue_asr("stream_completed", text)
+
+    def _stream_on_flush(self):
+        self._enqueue_asr("stream_flush", None)
+
+    def _stream_lang(self):
+        lang = getattr(self._asr, "language", None) if self._asr is not None else None
+        return lang or "auto"
 
     def _load_asr_client(self, worker_config: dict) -> ASRClient:
         # Bounds how long a hung worker can stall the realtime path before it is
@@ -779,6 +827,9 @@ class LiveTranslateApp:
             ),
             "display_name": display_name,
             "remote_asr_url": remote_asr_url,
+            # The capture pipeline's real sample rate: in-process engines
+            # (GGUF) encode WAV/streams with it instead of assuming 16 kHz.
+            "sample_rate": self._config["audio"]["sample_rate"],
         }
         target_state = {
             "type": engine_type,
@@ -1026,7 +1077,7 @@ class LiveTranslateApp:
             pass
 
     def _run_asr(self, audio: np.ndarray, kind: str, **kwargs):
-        audio_seconds = len(audio) / 16000
+        audio_seconds = len(audio) / self._audio_rate
         asr_start = time.perf_counter()
         # Transcribe outside _asr_lock so a hung worker cannot freeze the Qt thread;
         # ASRClient serializes its own pipe and only the ASR thread transcribes.
@@ -1480,7 +1531,16 @@ class LiveTranslateApp:
 
     def pause(self):
         self._paused = True
-        self._reset_interim_state()
+        # Streaming: the capture loop settles the in-flight utterance (append
+        # + commit) on the transition into paused, and that commit's flush
+        # settles the stream state asynchronously — so the pending tail must
+        # survive this reset or it would be wiped before it is translated.
+        streaming = (
+            self._asr is not None
+            and self._asr_ready
+            and getattr(self._asr, "stream_session", None) is not None
+        )
+        self._reset_interim_state(reset_stream=not streaming)
         if self._overlay:
             self._overlay.update_monitor(0.0, 0.0)
         log.info("Pipeline paused")
@@ -1490,7 +1550,7 @@ class LiveTranslateApp:
         log.info("Pipeline resumed")
 
     def _process_segment(self, speech_segment):
-        seg_len = len(speech_segment) / 16000
+        seg_len = len(speech_segment) / self._audio_rate
         log.info(f"Speech segment: {seg_len:.1f}s")
 
         try:
@@ -1519,7 +1579,12 @@ class LiveTranslateApp:
     def _emit_message(self, original_text: str, source_lang: str, asr_ms: float, interim: bool = False,
                       duration: float = 0.0):
         asr_lang_setting = self._panel.get_settings().get("asr_language", "auto") if self._panel else "auto"
-        if asr_lang_setting != "auto" and source_lang != asr_lang_setting:
+        # "auto" as a source language always passes: diarized GGUF results (and
+        # some backends) report it when no detected language is available, and
+        # dropping them would silently lose every diarized segment under a
+        # language filter.
+        if (asr_lang_setting != "auto" and source_lang != "auto"
+                and source_lang != asr_lang_setting):
             log.info(
                 f"Language filter: expected '{asr_lang_setting}' but got '{source_lang}', "
                 f"discarding: {original_text[:60]}"
@@ -1589,10 +1654,10 @@ class LiveTranslateApp:
 
         # Long unsplit text splits at its last usable comma to cut latency:
         # 25 chars when it has a Japanese enumeration comma, else 60.
-        min_len = 25 if any(c == '、' for c in text) else 60
+        min_len = 25 if any(c == '、' for c in text) or lang == "ja" else 60
         if len(text) > min_len:
             for i in range(len(text) - 8, 5, -1):
-                if text[i] in ',，;；、':
+                if text[i] in _STREAM_SENTENCE_ENDS:
                     before = text[:i + 1].strip()
                     after = text[i + 1:].strip()
                     if before and after and len(before) > 15 and len(after) > 3:
@@ -1605,10 +1670,33 @@ class LiveTranslateApp:
         alnum = sum(1 for c in text if c.isalnum())
         return alnum <= 8
 
+    @staticmethod
+    def _tolerant_prefix_len(done: str, text: str):
+        """Index in ``text`` at which ``done`` has been fully consumed, allowing
+        whitespace inserted or removed between the two strings.
+
+        Returns None when the texts genuinely diverge (a real revision or a new
+        utterance), so the caller can fall back to a full resync.
+        """
+        i = j = 0
+        while i < len(done):
+            if j >= len(text):
+                return None
+            if done[i] == text[j]:
+                i += 1
+                j += 1
+            elif text[j].isspace():
+                j += 1
+            elif done[i].isspace():
+                i += 1
+            else:
+                return None
+        return j
+
     def _uses_agreement(self) -> bool:
         return self._asr_stabilization != "legacy"
 
-    def _reset_interim_state(self):
+    def _reset_interim_state(self, reset_stream: bool = True):
         self._interim_pending = ""
         self._interim_active = False
         self._last_interim_samples = 0
@@ -1618,6 +1706,10 @@ class LiveTranslateApp:
         self._prompt_context = ""
         self._speech_started_at = None
         self._tentative_shown = False
+        if reset_stream:
+            self._stream_tail = ""
+            self._stream_pending = ""
+            self._stream_done = ""
         self._clear_tentative_display()
 
     def _clear_tentative_display(self):
@@ -1689,7 +1781,7 @@ class LiveTranslateApp:
             return True
 
         if final and audio is not None and not self._interim_pending:
-            if _is_noise_segment(len(audio) / 16000, text):
+            if _is_noise_segment(len(audio) / self._audio_rate, text):
                 return False
 
         # A finished segment is translated whole; comma splits only help latency mid-segment.
@@ -1742,37 +1834,38 @@ class LiveTranslateApp:
             total = len(audio)
             span = self._agreement.confirmed[:n]
             end = span[-1].end if span and all(tok.end is not None for tok in span) else None
-            duration = total / 16000 if total else 0
+            rate = self._audio_rate
+            duration = total / rate if total else 0
             if end is not None and 0 < end <= duration + 0.05:
-                trim_samples = int(round(end * 16000))
+                trim_samples = int(round(end * rate))
                 trim_samples = max(0, min(trim_samples, total))
                 if total > 0 and trim_samples >= total:
-                    trim_samples = max(0, total - int(0.2 * 16000))
+                    trim_samples = max(0, total - int(0.2 * rate))
             else:
                 taken = self._agreement_taken_text(source, consumed_parts) or "".join(consumed_parts)
                 ratio = len(taken) / max(len(source), 1)
-                margin = int(0.3 * 16000)
+                margin = int(0.3 * rate)
                 trim_samples = int(ratio * total) + margin
-                max_trim = total - int(0.5 * 16000)
+                max_trim = total - int(0.5 * rate)
                 trim_samples = min(trim_samples, max(max_trim, 0))
-                min_trim = int(0.3 * 16000)
+                min_trim = int(0.3 * rate)
                 if 0 < trim_samples < min_trim:
                     trim_samples = min(min_trim, total // 2)
         self._agreement.consume(n)
         if trim_samples > 0:
-            self._agreement.shift(trim_samples / 16000)
+            self._agreement.shift(trim_samples / self._audio_rate)
             with self._vad_lock:
                 self._vad.trim_front(trim_samples)
 
         if not to_send:
             if trim_samples > 0:
-                log.info(f"AGREE commit sentences=0 trim_s={trim_samples / 16000:.2f}")
+                log.info(f"AGREE commit sentences=0 trim_s={trim_samples / self._audio_rate:.2f}")
             return False
         for sent in to_send:
             self._process_segment_text(sent, lang, asr_ms)
             self._prompt_context = (self._prompt_context + " " + sent).strip()[-400:]
         self._log_speech_latency("commit")
-        log.info(f"AGREE commit sentences={len(to_send)} trim_s={trim_samples / 16000:.2f}")
+        log.info(f"AGREE commit sentences={len(to_send)} trim_s={trim_samples / self._audio_rate:.2f}")
         return True
 
     def _do_interim_agreement(self) -> bool:
@@ -1813,7 +1906,7 @@ class LiveTranslateApp:
         return committed
 
     def _process_agreement_final(self, speech_segment):
-        seg_len = len(speech_segment) / 16000
+        seg_len = len(speech_segment) / self._audio_rate
         log.info(f"Interim final segment: {seg_len:.1f}s")
         kwargs = {"word_timestamps": True}
         prompt = self._agreement_prompt()
@@ -1903,10 +1996,11 @@ class LiveTranslateApp:
         # least 0.5s for the sentence still being spoken.
         total_samples = len(audio)
         ratio = len(committed_text) / max(len(full_text), 1)
-        trim_samples = int(ratio * total_samples) + int(0.3 * 16000)
-        max_trim = total_samples - int(0.5 * 16000)
+        rate = self._audio_rate
+        trim_samples = int(ratio * total_samples) + int(0.3 * rate)
+        max_trim = total_samples - int(0.5 * rate)
         trim_samples = min(trim_samples, max(max_trim, 0))
-        min_trim = int(0.3 * 16000)
+        min_trim = int(0.3 * rate)
         if 0 < trim_samples < min_trim:
             trim_samples = min(min_trim, total_samples // 2)
 
@@ -1938,7 +2032,7 @@ class LiveTranslateApp:
         self._log_speech_latency("commit")
 
         self._interim_active = True
-        log.info(f"Interim ASR: committed {len(complete)} sentence(s), trimmed {trim_samples / 16000:.2f}s")
+        log.info(f"Interim ASR: committed {len(complete)} sentence(s), trimmed {trim_samples / self._audio_rate:.2f}s")
         return True
 
     def _process_segment_text(self, text: str, source_lang: str, asr_ms: float = 0):
@@ -1953,7 +2047,7 @@ class LiveTranslateApp:
         if self._uses_agreement():
             self._process_agreement_final(speech_segment)
             return
-        seg_len = len(speech_segment) / 16000
+        seg_len = len(speech_segment) / self._audio_rate
         log.info(f"Interim final segment: {seg_len:.1f}s")
 
         try:
@@ -1994,15 +2088,32 @@ class LiveTranslateApp:
             ),
             dtype=np.float32,
         )
+        was_paused = False
         while self._running:
             item = self._audio.get_audio(timeout=1.0)
+            # Snapshot the engine under its lock: the switch thread can unload
+            # it concurrently, and appending to a session whose backend is
+            # already gone would silently drop audio.
+            with self._asr_lock:
+                asr = self._asr if self._asr_ready else None
+            stream = getattr(asr, "stream_session", None) if asr is not None else None
+            stream_on = stream is not None
+
             if item is None:
                 if self._vad._is_speaking and not self._paused:
-                    n = self._vad._get_effective_silence_limit() + 1
+                    with self._vad_lock:
+                        n = self._vad._get_effective_silence_limit() + 1
                     for _ in range(n):
                         with self._vad_lock:
+                            was = self._vad._is_speaking
                             seg = self._vad.process_chunk(silence_chunk)
-                        if seg is not None and self._asr_ready:
+                            speaking = self._vad._is_speaking
+                        if stream_on:
+                            stream.append(silence_chunk)
+                            if was and not speaking:
+                                stream.commit()
+                                break
+                        elif seg is not None and self._asr_ready:
                             self._enqueue_asr("vad_flush", seg)
                             break
                 continue
@@ -2010,7 +2121,14 @@ class LiveTranslateApp:
             chunk, mic_rms = item
 
             if self._paused:
+                if stream_on and not was_paused:
+                    # Transition into paused mid-utterance: settle the partial
+                    # utterance so its text is translated now instead of
+                    # hanging until resume.
+                    self._settle_stream_on_pause(stream, chunk)
+                was_paused = True
                 continue
+            was_paused = False
 
             rms = float(np.sqrt(np.mean(chunk**2)))
 
@@ -2018,17 +2136,35 @@ class LiveTranslateApp:
                 self._overlay.update_monitor(rms, self._vad.last_confidence, mic_rms)
 
             with self._vad_lock:
+                was_speaking = self._vad._is_speaking
+                # Onset frames: the VAD folds its pre-speech buffer (onset
+                # consonants) into the speech buffer; snapshot it so the same
+                # audio can be mirrored into the stream before the trigger chunk.
+                pre_chunks = (
+                    list(self._vad._pre_buffer)
+                    if stream_on and not was_speaking
+                    else None
+                )
                 speech_segment = self._vad.process_chunk(chunk)
+                is_speaking = self._vad._is_speaking
 
             if self._vad._is_speaking and self._speech_started_at is None:
                 self._speech_started_at = time.perf_counter()
+
+            if stream_on:
+                # Streaming ASR: the VAD gates what reaches the model; VAD
+                # segments and interim ASR are not used on this path.
+                self._feed_stream_gated(
+                    stream, chunk, was_speaking, pre_chunks, is_speaking
+                )
+                continue
 
             if speech_segment is None:
                 if (self._incremental_enabled and self._asr_ready
                         and self._vad._is_speaking):
                     buf_samples = self._vad._speech_samples
-                    total_dur = buf_samples / 16000
-                    elapsed = (buf_samples - self._last_interim_samples) / 16000
+                    total_dur = buf_samples / self._audio_rate
+                    elapsed = (buf_samples - self._last_interim_samples) / self._audio_rate
                     now = time.perf_counter()
                     cooldown = now - self._last_interim_check_time
                     if total_dur >= self._interim_interval and elapsed >= self._interim_interval and cooldown >= 1.0:
@@ -2042,19 +2178,76 @@ class LiveTranslateApp:
 
             self._enqueue_asr("vad_flush", speech_segment)
 
+    def _settle_stream_on_pause(self, stream, chunk):
+        """Settle the in-flight utterance when pausing mid-speech (stream path).
+
+        Appends the trailing chunk (right context), commits, and discards the
+        VAD buffer: the stream has already heard this audio, and the next
+        onset starts a fresh utterance on both sides. The commit's flush
+        settles the pending stream text (see ``pause()``).
+        """
+        with self._vad_lock:
+            if not self._vad._is_speaking:
+                return
+            stream.append(chunk)
+            stream.commit()
+            # Discard the VAD buffer; the stream already settled this audio.
+            self._vad.flush()
+
+    def _feed_stream_gated(self, stream, chunk, was_speaking, pre_chunks, is_speaking):
+        """Gate streaming audio with the LiveTranslate VAD.
+
+        Append while the VAD says "speaking"; on the first non-speech chunk
+        after speech, send the commit so the backend settles the utterance
+        (no periodic commit cadence). At onset, the pre-speech chunks the VAD
+        keeps for consonant protection (FireredVAD included) are appended
+        first, so the stream hears the same audio the VAD path would.
+        """
+        if is_speaking:
+            if not was_speaking:
+                for pre in pre_chunks or ():
+                    stream.append(pre)
+            stream.append(chunk)
+        elif was_speaking:
+            # The trailing chunk still gives the stream its right context.
+            stream.append(chunk)
+            stream.commit()
+
+    # Queue entries whose loss would corrupt per-utterance state; when the
+    # queue is full, an ordinary segment is dropped instead of one of these.
+    _ASR_FLUSH_TYPES = ("vad_flush", "stream_flush")
+
     def _enqueue_asr(self, seg_type: str, segment):
         try:
             self._asr_queue.put_nowait((seg_type, segment))
+            return
         except queue.Full:
+            pass
+        # Make room without dropping a flush event: losing a vad_flush loses a
+        # whole utterance, and losing a stream_flush leaves stale pending/tail
+        # state that gets glued onto the next utterance's first sentence.
+        victim = None
+        held = []
+        while victim is None:
             try:
-                dropped = self._asr_queue.get_nowait()
-                log.warning(f"ASR queue full, dropped {dropped[0]} segment")
+                item = self._asr_queue.get_nowait()
             except queue.Empty:
-                pass
+                break
+            if item[0] in self._ASR_FLUSH_TYPES:
+                held.append(item)
+            else:
+                victim = item
+        if victim is not None:
+            log.warning(f"ASR queue full, dropped {victim[0]} segment")
+        for item in held:
             try:
-                self._asr_queue.put_nowait((seg_type, segment))
+                self._asr_queue.put_nowait(item)
             except queue.Full:
-                log.warning("ASR queue still full after drop, skipping segment")
+                break
+        try:
+            self._asr_queue.put_nowait((seg_type, segment))
+        except queue.Full:
+            log.warning("ASR queue still full after drop, skipping segment")
 
     def _asr_loop(self):
         while self._running:
@@ -2090,6 +2283,112 @@ class LiveTranslateApp:
             self._do_interim_asr()
             with self._vad_lock:
                 self._last_interim_samples = self._vad._speech_samples
+        elif seg_type == "stream_delta":
+            self._handle_stream_delta(segment)
+        elif seg_type == "stream_completed":
+            log.debug(f"Stream utterance settled: {(segment or '')[:80]}")
+        elif seg_type == "stream_flush":
+            self._handle_stream_flush()
+
+    def _handle_stream_delta(self, text):
+        """Current-utterance text grew: show it online, translate settled sentences.
+
+        Policy: translate when a sentence is complete, or when the tail reaches
+        the length guard, or on the VAD commit flush (handled separately).
+        Deltas are append-only within an utterance and each one carries the
+        full cumulative text, so the settled prefix is tracked to avoid
+        re-emitting sentences that were already translated.
+        """
+        text = (text or "").strip()
+        if not text:
+            self._show_stream_tentative("")
+            return
+        # Append-only within an utterance; a prefix mismatch means the utterance
+        # moved on (commit or reconnect) - resynchronize from scratch. Benign
+        # whitespace drift is tolerated first: resyncing from scratch on a
+        # match would re-emit (and re-translate) the already-settled prefix.
+        lang = self._stream_lang()
+        if self._stream_done and not text.startswith(self._stream_done):
+            offset = self._tolerant_prefix_len(self._stream_done, text)
+            if offset is None:
+                log.warning(
+                    "Stream delta diverges from settled prefix; resynchronizing"
+                )
+                self._stream_done = ""
+                fresh = text
+            else:
+                fresh = text[offset:]
+        else:
+            fresh = text[len(self._stream_done):]
+        if not fresh:
+            self._show_stream_tentative(
+                f"{self._stream_pending}{self._stream_tail}".strip()
+            )
+            return
+        parts = self._split_sentences(fresh, lang, comma_fallback=False)
+        if parts and parts[-1].rstrip()[-1:] in _STREAM_SENTENCE_ENDS:
+            # The utterance ends on a terminator: nothing is left unfinished.
+            complete_raw = parts
+            tail_raw = ""
+        else:
+            complete_raw = parts[:-1]
+            tail_raw = parts[-1] if parts else ""
+        # Sentence parts tile the fresh text exactly; the consumed prefix keeps
+        # settled sentences from being reprocessed on the next delta.
+        self._stream_done += "".join(complete_raw)
+        self._stream_tail = tail_raw.strip()
+        complete = [p.strip() for p in complete_raw if p.strip()]
+        # Short trailing sentences wait for the next one for context (as in
+        # the VAD path), but a pending tail is never dropped.
+        while complete and self._is_short_utterance(complete[-1]):
+            held = complete.pop()
+            self._stream_pending += held
+            log.debug(
+                f"Stream short utterance buffered: '{held}', "
+                f"pending='{self._stream_pending}'"
+            )
+        if complete:
+            if self._stream_pending:
+                complete[0] = self._stream_pending + complete[0]
+                self._stream_pending = ""
+            for sent in complete:
+                self._process_segment_text(sent, lang)
+        elif len(self._stream_tail) > _STREAM_FORCE_CHARS:
+            # Safety valve: settle the pending buffer together with the long
+            # unterminated tail so nothing is held back or re-emitted later.
+            forced = f"{self._stream_pending}{self._stream_tail}"
+            log.info(
+                f"Stream tail forced at {len(self._stream_tail)} chars "
+                "without terminator"
+            )
+            self._process_segment_text(forced, lang)
+            self._stream_pending = ""
+            self._stream_done += tail_raw
+            self._stream_tail = ""
+        self._show_stream_tentative(
+            f"{self._stream_pending}{self._stream_tail}".strip()
+        )
+
+    def _handle_stream_flush(self):
+        """Commit boundary (VAD pause, buffer recovery, or reconnect):
+        settle whatever is pending so no text is lost."""
+        text = f"{self._stream_pending}{self._stream_tail}".strip()
+        self._stream_tail = ""
+        self._stream_pending = ""
+        self._stream_done = ""
+        self._clear_tentative_display()
+        if text and any(c.isalnum() for c in text):
+            log.info(f"Stream flush segment: {len(text)} chars")
+            self._process_segment_text(text, self._stream_lang())
+
+    def _show_stream_tentative(self, text):
+        if self._stable_subtitles or not text:
+            self._clear_tentative_display()
+            return
+        if self._overlay is not None:
+            self._overlay.update_tentative(text)
+        if self._subwin is not None and self._subwin.isVisible():
+            self._subwin.upsert_original(TENTATIVE_SENTENCE_ID, text)
 
     def _drain_interim_duplicates(self):
         while True:

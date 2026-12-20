@@ -345,6 +345,31 @@ def thinking_disable_body(style: str) -> dict:
     return {}
 
 
+def _load_glossary() -> list[tuple[str, str]]:
+    """Load the local glossary (mapping.json) as (source, replacement) pairs.
+
+    Base models without instruction tuning (PLAMO) cannot follow system-prompt rules,
+    so mapped terms are rewritten in the input text before the request is sent.
+    The file is personal and stays local (gitignored);
+    """
+    path = paths.app_data_dir() / "mapping.json"
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        log.warning(f"mapping.json unreadable, glossary disabled: {e}")
+        return []
+    if not isinstance(data, dict):
+        log.warning("mapping.json is not a JSON object, glossary disabled")
+        return []
+    pairs = [(str(k), str(v)) for k, v in data.items() if k and v]
+    pairs.sort(key=lambda pair: len(pair[0]), reverse=True)
+    if pairs:
+        log.info(f"Translator: glossary active with {len(pairs)} entries ({path})")
+    return pairs
+
+
 class Translator:
     def __init__(
         self,
@@ -398,6 +423,7 @@ class Translator:
         if self._extra_body:
             log.info(f"Translator extra_body keys: {sorted(self._extra_body)}")
         self._system_prompt_template = system_prompt or DEFAULT_PROMPT
+        self._glossary = _load_glossary()
         self._context_turns = 0
         self._history = []  # (source_text, translated_text)
         self._last_prompt_tokens = 0
@@ -565,7 +591,15 @@ class Translator:
             kwargs["stream"] = True
         return kwargs
 
+    def _apply_glossary(self, text: str) -> str:
+        """Rewrite glossary terms in the input text before translation."""
+        for source, replacement in self._glossary:
+            if source in text:
+                text = text.replace(source, replacement)
+        return text
+
     def translate(self, text: str, source_language: str = "en"):
+        text = self._apply_glossary(text)
         system_prompt = self._build_system_prompt(source_language)
         with self._call_client() as client:
             if self._streaming:
@@ -582,6 +616,7 @@ class Translator:
 
         Non-streaming and json_response modes yield only the final result.
         """
+        text = self._apply_glossary(text)
         with self._call_client() as client:
             yield from self._iter_translation(client, text, source_language)
 

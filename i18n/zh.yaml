@@ -62,6 +62,7 @@ gguf_download_btn: "下载"
 gguf_downloading: "正在下载 GGUF backend..."
 gguf_downloaded: "已下载"
 gguf_downloading_progress: "正在下载 GGUF backend: {progress}%"
+gguf_extracting_progress: "正在解压 GGUF backend: {progress}%"
 silence_auto: "自动"
 silence_fixed: "固定"
 

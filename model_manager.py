@@ -911,14 +911,14 @@ def download_fireredvad(proxy: str = "system") -> bool:
     with _proxy_env(proxy):
         try:
             from huggingface_hub import snapshot_download
-            
+
             log.info(f"Downloading {FIRERED_VAD_MODEL_ID}...")
             snapshot_download(
                 repo_id=FIRERED_VAD_MODEL_ID,
                 local_dir=cache_dir,
                 ignore_patterns=["*.gguf"],  # Skip GGUF variants if present
             )
-            log.info(f"FireRedVAD is downloaded")
+            log.info("FireRedVAD is downloaded")
             return True
         except Exception as e:
             log.warning(
@@ -934,7 +934,7 @@ def _firered_cache_invalid(cache_dir=None) -> bool:
     """
     if not FIRERED_CACHE_DIR.exists() or not FIRERED_CACHE_DIR.is_dir():
         return True
-    
+
     # Validate if streaming model
     if (FIRERED_CACHE_DIR/"Stream-VAD/cmvn.ark").is_file() and \
         (FIRERED_CACHE_DIR/"Stream-VAD/model.pth.tar").is_file():

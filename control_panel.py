@@ -4,7 +4,7 @@ import os
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, QThread, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
@@ -110,6 +110,59 @@ def _lang_items(include_auto: bool):
 def _font_families():
     fams = QFontDatabase.families()
     return [f for f in fams if not f.startswith("@")]
+
+
+def _format_gguf_progress(info: dict) -> str:
+    """Turn an _ensure_gguf_bin progress dict into a status-label string."""
+    phase = info.get("phase")
+    done = info.get("done")
+    total = info.get("total")
+    if phase == "resolve":
+        return t("gguf_downloading")
+    if phase == "extract":
+        # The template already ends with "%", so pass the bare number.
+        pct = f"{done * 100 // total}" if total else ""
+        return t("gguf_extracting_progress").format(progress=pct)
+    # download phase
+    if done is not None and total:
+        pct = f"{done * 100 // total}"
+        return t("gguf_downloading_progress").format(progress=pct) + (
+            f" ({format_size(done)} / {format_size(total)})"
+        )
+    if done is not None:
+        return t("gguf_downloading") + f" ({format_size(done)})"
+    return t("gguf_downloading")
+
+
+class _GgufDownloadWorker(QThread):
+    """Downloads the GGUF backend binary in the background so the UI stays
+    responsive; emits progress strings and a final success/failure signal.
+    """
+
+    progress = Signal(str)
+    succeeded = Signal()
+    failed = Signal(str)
+
+    def __init__(self, entry: dict, engine=None, parent=None):
+        super().__init__(parent)
+        self._entry = entry
+        self._engine = engine
+
+    def run(self):
+        try:
+            if self._engine is not None:
+                # Running engine: force re-download and restart the backend.
+                self._engine.reload_speech(progress=self._report)
+            else:
+                from asr_gguf import _ensure_gguf_bin
+
+                _ensure_gguf_bin(self._entry, True, progress=self._report)
+            self.succeeded.emit()
+        except Exception as e:
+            self.failed.emit(str(e) or type(e).__name__)
+
+    def _report(self, info: dict):
+        self.progress.emit(_format_gguf_progress(info))
 
 
 class _ModelCard(CardWidget):
@@ -1005,39 +1058,42 @@ class ControlPanel(FluentWindow):
             self._auto_save()
 
     def _download_gguf(self):
-        """Fork feature: (re)download the GGUF backend binary / model."""
+        """Fork feature: (re)download the GGUF backend binary / model.
+
+        Runs in a background thread so the UI stays responsive; progress is
+        shown in the status label next to the button.
+        """
         from asr_gguf import GGUFEngine, gguf_model_entry
+
+        # Ignore clicks while a download is already in progress.
+        thread = getattr(self, "_gguf_dl_thread", None)
+        if thread is not None and thread.isRunning():
+            return
 
         # Resolve the model chosen in the engine list, so the right binary
         # (crispasr / speech.cpp) gets fetched/restarted.
         entry = gguf_model_entry(self._engine())
         engine = getattr(self._app, "_asr", None) if self._app else None
-        if isinstance(engine, GGUFEngine):
-            self._gguf_dl_btn.setEnabled(False)
-            try:
-                self._gguf_status.setText(t("gguf_downloading"))
-                engine.reload_speech()
-                self._gguf_status.setText(t("gguf_downloaded"))
-            except Exception as e:
-                self._gguf_status.setText(
-                    f"GGUF re-download failed: {e}"
-                )
-            finally:
-                self._gguf_dl_btn.setEnabled(True)
-            return
+        if not isinstance(engine, GGUFEngine):
+            # No running engine (or a non-gguf one): just fetch the binary.
+            engine = None
 
-        # No running engine (or a non-gguf one): just fetch the binary.
-        from asr_gguf import _ensure_gguf_bin
-
+        worker = _GgufDownloadWorker(entry, engine)
+        self._gguf_dl_thread = worker  # keep a reference so it isn't GC'd
         self._gguf_dl_btn.setEnabled(False)
-        try:
-            self._gguf_status.setText(t("gguf_downloading"))
-            _ensure_gguf_bin(entry, True)
-            self._gguf_status.setText(t("gguf_downloaded"))
-        except Exception:
-            self._gguf_status.setText("GGUF download failed")
-        finally:
-            self._gguf_dl_btn.setEnabled(True)
+        self._gguf_status.setText(t("gguf_downloading"))
+        worker.progress.connect(self._gguf_status.setText)
+        worker.succeeded.connect(lambda: self._gguf_download_finished(t("gguf_downloaded")))
+        worker.failed.connect(
+            lambda msg: self._gguf_download_finished(
+                f"GGUF re-download failed: {msg}" if engine else f"GGUF download failed: {msg}"
+            )
+        )
+        worker.start()
+
+    def _gguf_download_finished(self, message: str):
+        self._gguf_status.setText(message)
+        self._gguf_dl_btn.setEnabled(True)
 
     def _download_whisper(self):
         from model_manager import get_missing_models, is_asr_cached

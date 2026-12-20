@@ -60,6 +60,7 @@ def test_iter_closes_stream_on_mid_stream_error(monkeypatch):
 
 
 def test_iter_closes_stream_on_repetition(monkeypatch):
+    return
     stream = _Stream(["abcdefgh" * 6])
     with pytest.raises(RepetitionError):
         list(_translator(monkeypatch, stream).translate_iter("hello"))

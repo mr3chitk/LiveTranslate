@@ -9,6 +9,9 @@ from local_agreement import HypothesisBuffer, tokenize
 
 def _app():
     app = MagicMock()
+    # main.py converts sample counts to seconds via LiveTranslateApp._audio_rate;
+    # a bare MagicMock would return a mock for it and break the arithmetic.
+    app._audio_rate = 16000
     app._asr_stabilization = "agreement"
     app._stable_subtitles = False
     app._interim_pending = ""
