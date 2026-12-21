@@ -2351,6 +2351,13 @@ class LiveTranslateApp:
             if self._stream_pending:
                 complete[0] = self._stream_pending + complete[0]
                 self._stream_pending = ""
+            # Settle the partial display before queueing the finalized
+            # sentences: the canonical transcript that completes an utterance
+            # usually carries the final punctuation the last partial lacked,
+            # so the on-screen partial is stale the moment its sentence is
+            # emitted. Clearing it first stops a finalized subtitle from
+            # rendering next to a duplicate of itself.
+            self._show_stream_tentative(self._stream_tail.strip())
             for sent in complete:
                 self._process_segment_text(sent, lang)
         elif len(self._stream_tail) > _STREAM_FORCE_CHARS:
@@ -2361,13 +2368,15 @@ class LiveTranslateApp:
                 f"Stream tail forced at {len(self._stream_tail)} chars "
                 "without terminator"
             )
+            self._show_stream_tentative("")
             self._process_segment_text(forced, lang)
             self._stream_pending = ""
             self._stream_done += tail_raw
             self._stream_tail = ""
-        self._show_stream_tentative(
-            f"{self._stream_pending}{self._stream_tail}".strip()
-        )
+        else:
+            self._show_stream_tentative(
+                f"{self._stream_pending}{self._stream_tail}".strip()
+            )
 
     def _handle_stream_flush(self):
         """Commit boundary (VAD pause, buffer recovery, or reconnect):

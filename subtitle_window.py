@@ -25,6 +25,9 @@ from theme import _rgb
 _GWL_EXSTYLE = -20
 _WS_EX_TRANSPARENT = 0x20
 
+# Rollup mode keeps this many finished sentences as history blocks.
+ROLLUP_HISTORY_MAX = 8
+
 
 def _resolve_image_path(path: str) -> str:
     if not path:
@@ -252,6 +255,10 @@ class _SubtitleTextWidget(QWidget):
         self._layout = layout_options(_LEGACY_LAYOUT)
         self._draw_font = self._font
         self._history = []
+        # Sentence id -> index in _history: which sentences are already sealed
+        # into the rollup history (id-based, so joined-text snapshots are never
+        # stored as history entries).
+        self._sealed = {}
         self._total_lines = 0
         self._roll_val = 0.0
         self._roll_anim = None
@@ -302,6 +309,7 @@ class _SubtitleTextWidget(QWidget):
             return
         if opts["mode"] != "rollup":
             self._history.clear()
+            self._sealed.clear()
         self._layout = dict(opts)
         self._text_cache = None
         self._update_height()
@@ -325,11 +333,14 @@ class _SubtitleTextWidget(QWidget):
         self._update_height()
         self.update()
 
-    def set_text(self, text: str, animate: bool = True):
+    def set_text(self, text: str, animate: bool = True, parts: list | None = None):
         if self._layout["mode"] == "rollup":
+            if parts is not None:
+                self._update_rollup(parts)
+                return
             if text != self._text:
                 if self._text and not text.startswith(self._text):
-                    self._history = (self._history + [self._text])[-8:]
+                    self._history = (self._history + [self._text])[-ROLLUP_HISTORY_MAX:]
                 self._replace_text(text)
             return
         if self._anim_kind == "out" and self._pending_text is not None:
@@ -345,6 +356,56 @@ class _SubtitleTextWidget(QWidget):
             self.animate_out(callback=self._apply_pending_text)
             return
         self._apply_text_immediate(text)
+
+    def _update_rollup(self, parts: list):
+        """Id-based rollup update: parts is a list of (sentence_id, text).
+
+        Each finished sentence is sealed into the history exactly once (and
+        revised in place if its transcript changes); the live line holds the
+        unsealed remainder plus the tentative partial. Snapshotting the joined
+        display text instead would store the finalized sentence together with
+        the stale partial of the same utterance whenever a finalized subtitle
+        renders next to its own tentative (stream ASR completes with the
+        canonical punctuated transcript while the unpunctuated partial is still
+        on screen), producing duplicated "A。 | A" history entries.
+        """
+        current = []
+        changed = False
+        for sid, stext in parts:
+            if sid == TENTATIVE_SENTENCE_ID:
+                current.append(stext)
+                continue
+            pos = self._sealed.get(sid)
+            if pos is None:
+                pos = len(self._history)
+                self._sealed[sid] = pos
+                self._history.append(stext)
+                changed = True
+            elif self._history[pos] != stext:
+                self._history[pos] = stext
+                changed = True
+        if len(self._history) > ROLLUP_HISTORY_MAX:
+            drop = len(self._history) - ROLLUP_HISTORY_MAX
+            del self._history[:drop]
+            self._sealed = {
+                sid: i - drop for sid, i in self._sealed.items() if i >= drop
+            }
+            changed = True
+        new_text = " | ".join(current)
+        if new_text == self._text and not changed:
+            return
+        # Same refresh work as _replace_text, minus the balance timer (rollup
+        # never balances) and the animation stop: an empty live line is routine
+        # here (it just means no tentative is on screen) and must not cancel a
+        # running auto-hide restore animation.
+        self._text = new_text
+        self._text_cache = None
+        self._balanced = False
+        before = self._total_lines
+        self._update_height()
+        self._start_roll(before)
+        self.update()
+        self.height_changed.emit()
 
     def _apply_pending_text(self):
         text = self._pending_text or ""
@@ -1115,7 +1176,7 @@ class SubtitleWindow(QWidget):
         if not self._sentences:
             for tw in self._text_widgets:
                 tw.line_ids = ()
-                tw.set_text("")
+                tw.set_text("", parts=[])
             self._fit_height_snap()
             return
 
@@ -1137,7 +1198,7 @@ class SubtitleWindow(QWidget):
             # Streaming partials and tentative growth update in place; only a new sentence animates.
             animate = ids != tw.line_ids and not (tw._text and text.startswith(tw._text))
             tw.line_ids = ids
-            tw.set_text(text, animate)
+            tw.set_text(text, animate, parts=parts)
 
     def shows_original(self) -> bool:
         return any(
@@ -1166,7 +1227,8 @@ class SubtitleWindow(QWidget):
             tw._content_opacity_val = 1.0
             tw._slide_offset_x_val = 0.0
             tw._slide_offset_y_val = 0.0
-            tw.set_text("")
+            tw.set_text("", parts=[])
             tw._history.clear()
+            tw._sealed.clear()
             tw._update_height()
         self._fit_height_snap()

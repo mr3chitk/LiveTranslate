@@ -207,7 +207,10 @@ def test_streaming_partials_are_coalesced(qapp, monkeypatch):
     tw = win._text_widgets[1]
     calls = []
     real = tw.set_text
-    monkeypatch.setattr(tw, "set_text", lambda text, animate=True: (calls.append(text), real(text, animate)))
+    monkeypatch.setattr(
+        tw, "set_text",
+        lambda text, animate=True, parts=None: (calls.append(text), real(text, animate, parts=parts)),
+    )
 
     text = ""
     for ch in "streaming partial translation":
@@ -403,6 +406,52 @@ def test_rollup_translation_history_survives_new_sentence(qapp):
     assert tw._wrapped_lines == ["first", "second"]
     win.clear()
     assert tw._history == []
+
+
+def test_rollup_history_seals_sentences_by_id(qapp):
+    """Regression: stream ASR re-dispatches the canonical completed transcript
+    (with the final punctuation the last partial lacked) as a delta while the
+    unpunctuated partial is still on screen as the tentative. The finalized
+    sentence must seal into history alone - never joined with its own stale
+    partial ("A。 | A")."""
+    win = _layout_window(qapp, layout_mode="rollup", max_lines=3, fixed_height=True)
+    tw = win._text_widgets[0]
+    win._set_tentative_sentence("誰よ、あのエクセルのマクロ君のやつよ出てこいよ")
+    _pump(qapp)
+    win.upsert_original(7, "誰よ、あのエクセルのマクロ君のやつよ出てこいよ。")
+    _pump(qapp)
+    win._set_tentative_sentence("")
+    _pump(qapp)
+    assert tw._history == ["誰よ、あのエクセルのマクロ君のやつよ出てこいよ。"]
+    assert tw._text == ""
+    assert all(" | " not in entry for entry in tw._history)
+
+
+def test_rollup_history_revision_updates_in_place(qapp):
+    """A corrected transcript for an already-sealed sentence id updates its
+    history block instead of appending a duplicate."""
+    win = _layout_window(qapp, layout_mode="rollup", max_lines=3, fixed_height=True)
+    tw = win._text_widgets[0]
+    win.upsert_original(3, "がっこう")
+    _pump(qapp)
+    win.upsert_original(3, "がっこうだ。")
+    _pump(qapp)
+    assert tw._history == ["がっこうだ。"]
+    assert tw._wrapped_lines == ["がっこうだ。"]
+
+
+def test_rollup_history_cap_trims_oldest(qapp):
+    """Sealed history keeps the newest ROLLUP_HISTORY_MAX sentences even when
+    the live sentence list caps and drops older ones."""
+    from subtitle_window import ROLLUP_HISTORY_MAX
+    win = _layout_window(qapp, layout_mode="rollup", max_lines=3, fixed_height=True)
+    tw = win._text_widgets[0]
+    for i in range(ROLLUP_HISTORY_MAX + 5):
+        win.upsert_original(i + 1, f"sentence {i}")
+        _pump(qapp)
+    assert len(tw._history) == ROLLUP_HISTORY_MAX
+    assert tw._history[0] == "sentence 5"
+    assert tw._history[-1] == f"sentence {ROLLUP_HISTORY_MAX + 4}"
 
 
 def test_settings_widget_applies_layout_preset(qapp):

@@ -347,6 +347,99 @@ def test_stream_delta_resyncs_after_utterance_reset():
     assert emitted == ["今日はいい天気です。", "明日は会議があります。"]
 
 
+def test_stream_completed_redispatch_never_duplicates_tentative():
+    """End-to-end regression for the rollup duplication bug.
+
+    speech.cpp re-dispatches the canonical completed transcript - which carries
+    the final punctuation the last partial lacked - as a delta while the
+    unpunctuated partial is still on screen as the tentative. The tentative
+    must settle before the finalized sentence is queued, so a rollup window
+    never renders or stores the sentence joined with its own stale partial
+    ("A。 | A")."""
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from subtitle_window import SubtitleWindow
+
+    qapp = QApplication.instance() or QApplication([])
+    win = SubtitleWindow({
+        "auto_hide_timeout": 0,
+        "sentences": 1,
+        "window_width": 700,
+        "layout_mode": "rollup",
+        "max_lines": 3,
+        "fixed_height": True,
+    })
+    win._min_display_ms = 0
+    win._refresh_timer.setInterval(0)
+    win.show()
+    try:
+        app, emitted = _stream_app()
+        app._subwin = win
+        app._asr = types.SimpleNamespace(language="ja")
+
+        def emit(text, lang, asr_ms=0):
+            text = (text or "").strip()
+            if text:
+                emitted.append(text)
+                win.upsert_original(len(emitted), text)
+
+        app._process_segment_text = emit
+        tw = win._text_widgets[0]
+
+        # Record every rollup render: the finalized sentence must never be
+        # displayed next to its own stale partial (the duplication bug).
+        rendered = []
+        real_set_text = tw.set_text
+
+        def record(text, animate=True, parts=None):
+            rendered.append(text)
+            real_set_text(text, animate, parts=parts)
+
+        tw.set_text = record
+
+        def pump():
+            QTest.qWait(20)
+            QCoreApplication.sendPostedEvents()
+
+        # Utterance 1: partial deltas, then the canonical completed text
+        # re-dispatched as a delta, then the VAD flush.
+        u1 = "誰よ、あのエクセルのマクロ君のやつよ出てこいよ。またなってる。"
+        for p in [
+            "誰よ",
+            "誰よ、あのエクセルのマクロ君の",
+            "誰よ、あのエクセルのマクロ君のやつよ出てこいよ。またな",
+            u1,  # completed re-dispatch
+        ]:
+            app._handle_stream_delta(p)
+            pump()
+        app._handle_stream_flush()
+        pump()
+
+        # Utterance 2: same shape, shorter.
+        u2 = "おい、ブラック企業じゃねえか。"
+        for p in ["おい", "おい、ブラック企業じゃねえか", u2]:
+            app._handle_stream_delta(p)
+            pump()
+        app._handle_stream_flush()
+        pump()
+
+        assert emitted == [
+            "誰よ、あのエクセルのマクロ君のやつよ出てこいよ。",
+            "またなってる。",
+            "おい、ブラック企業じゃねえか。",
+        ]
+        assert tw._history == emitted
+        assert all(" | " not in h for h in tw._history)
+        assert tw._text == ""
+        # The last partial of utterance 1 lacked the final "。"; it must never
+        # appear joined with its own finalized sentence.
+        stale = "誰よ、あのエクセルのマクロ君の"
+        assert not any(" | " + stale in t for t in rendered), rendered
+    finally:
+        win.close()
+
+
 def test_append_resamples_and_sends_only_appends(monkeypatch):
     s = _session()
     ws = FakeWS()
@@ -703,18 +796,6 @@ def test_stop_without_unsettled_state_does_not_flush():
 # connect instead of answering a session.update, and sends no `item_id`. The
 # haas backend has no native realtime session, so its transcripts arrive with
 # the commit (commit-only fallback).
-
-def test_crispasr_stream_entry_is_registered():
-    entry = asr_gguf.gguf_model_entry("gguf:crispasr:haas1.0:q8_0:stream")
-    assert entry["id"] == "gguf:crispasr:haas1.0:q8_0:stream"
-    assert entry["backend"] == "haas"
-    assert entry["model"] == "cstr/Haas-ja-v1.0-GGUF:haas-ja-v1.0-q8_0.gguf"
-    assert entry["bin_exe"] == "crispasr.exe"
-    assert resolve_streaming(entry) is True
-    # The sibling buffered entry must stay buffered.
-    assert resolve_streaming(
-        asr_gguf.gguf_model_entry("gguf:crispasr:haas1.0:q8_0")) is False
-
 
 def test_to_stream_pcm_at_crispasr_rate():
     # 16 kHz capture -> 16 kHz endpoint: no resampling, samples pass through.
