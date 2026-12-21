@@ -1,11 +1,12 @@
 # WHAT'S NEW?
-- FireredVAD (to handle noisy enviroments)
-  - Note: Current FireredVAD uses a custom scaler (VADProcessor._FIRERED_INPUT_SCALER), which works better on my machine.
-  - Note: if you use FireredVAD, better change chunk_duration: 0.025 in config.yaml (native chunk)
-- speech.cpp/crispasr GGUF backends include streaming supports
+- Speech.cpp/CrispASR GGUF backends with streaming supports
   - Streaming pass is after VAD filter!
   - Recommended model is haas-ja-1.5/stream version. Select it via setting panel. Dev configs in asr_gguf.py.
-  - Recommended local translator is any plamo-3,30b MOE,HyMT3,Nemotron e4b. If you have low prefill, reduce context_window to 0.
+  - Recommended local translator is plamo-3,30b MOE,HyMT3,Nemotron e4b. If you have low prefill, reduce context_window to 0.
+- FireredVAD (to handle noisy enviroments)
+  - Current FireredVAD uses a custom scaler (VADProcessor._FIRERED_INPUT_SCALER), which works better on my machine.
+  - If you use FireredVAD, better change chunk_duration: 0.025 in config.yaml (native chunk)
+  - For model with very good boundary like haas-ja-1.5, you can use energy VAD for better accuracy
 - Add back scripts to let you install and run app directly from source with python.
   - Releases were never tested and will likely be outdated soon.
 - WARN: for non stream models, longest speech should be set to 'fixed' (REC: 10s) or you will face significant accuracy drop  (upstream issue).
