@@ -1653,8 +1653,10 @@ class LiveTranslateApp:
             return parts
 
         # Long unsplit text splits at its last usable comma to cut latency:
-        # 25 chars when it has a Japanese enumeration comma, else 60.
+        # 25 chars when it has a Japanese enumeration comma or lang == "ja", else 60.
+        # 10 chars when it has a Japanese enumeration EOS (better for streaming)
         min_len = 25 if any(c == '、' for c in text) or lang == "ja" else 60
+        if any(c == '。' for c in text): min_len = 10
         if len(text) > min_len:
             for i in range(len(text) - 8, 5, -1):
                 if text[i] in _STREAM_SENTENCE_ENDS:
@@ -2325,7 +2327,7 @@ class LiveTranslateApp:
                 f"{self._stream_pending}{self._stream_tail}".strip()
             )
             return
-        parts = self._split_sentences(fresh, lang, comma_fallback=False)
+        parts = self._split_sentences(fresh, lang, comma_fallback=True)
         if parts and parts[-1].rstrip()[-1:] in _STREAM_SENTENCE_ENDS:
             # The utterance ends on a terminator: nothing is left unfinished.
             complete_raw = parts
