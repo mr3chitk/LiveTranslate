@@ -472,10 +472,6 @@ class ControlPanel(FluentWindow):
         self._update_scheme_rows()
         self._loading = False
 
-    def _default_model(self):
-        tc = self._config["translation"]
-        return {"name": tc["model"], "api_base": tc["api_base"], "api_key": tc["api_key"], "model": tc["model"]}
-
     def _init_settings(self, saved_settings):
         cfg = self._config["asr"]
         saved = migrate_funasr_settings(saved_settings) or _load_saved_settings()
@@ -494,7 +490,7 @@ class ControlPanel(FluentWindow):
             "hub": "ms",
         }
         if "models" not in s:
-            s["models"] = [self._default_model()]
+            s["models"] = []
             s["active_model"] = 0
         s.setdefault("funasr_model", cfg.get("funasr_model", DEFAULT_FUNASR_MODEL))
         s["funasr_model"] = normalize_funasr_model_key(s.get("funasr_model"))
@@ -600,8 +596,12 @@ class ControlPanel(FluentWindow):
         if dlg.exec():
             data = dlg.get_data()
             if data["name"] and data["model"]:
-                self._current_settings.setdefault("models", []).append(data)
-                self._models_changed()
+                models = self._current_settings.setdefault("models", [])
+                models.append(data)
+                if len(models) == 1:
+                    self.set_active_model(0)
+                else:
+                    self._models_changed()
 
     def _install_local_model(self):
         import local_mt
@@ -1428,6 +1428,11 @@ class ControlPanel(FluentWindow):
     def update_subtitle_settings(self, s):
         self._current_settings["subtitle_mode"] = s
         self._subtitle_widget.update_settings(s)
+
+    def update_subtitle_position(self, x: int, y: int):
+        widget = getattr(self, "_subtitle_widget", None)
+        if widget is not None:
+            widget.set_position(x, y)
 
     def set_obs_status(self, status, url="", port=0):
         widget = getattr(self, "_subtitle_widget", None)

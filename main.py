@@ -281,19 +281,9 @@ class LiveTranslateApp:
         self._asr_worker_baseline_mb = None
         self._asr_recycle_delta_mb = 2048
         self._target_language = config["translation"]["target_language"]
-        self._translator = Translator(
-            api_base=config["translation"]["api_base"],
-            api_key=config["translation"]["api_key"],
-            model=config["translation"]["model"],
-            target_language=self._target_language,
-            max_tokens=config["translation"]["max_tokens"],
-            temperature=config["translation"]["temperature"],
-            streaming=config["translation"]["streaming"],
-            system_prompt=config["translation"].get("system_prompt"),
-        )
-        self._translator.set_context_turns(
-            config["translation"].get("context_window", 0)
-        )
+        # ASR can emit during the nested Qt startup loop. No implicit provider.
+        self._translator = None
+        self._model_lock = threading.Lock()
         self._overlay = None
         self._local_server = local_mt.LocalServer()
         self._model_gen = 0
@@ -451,8 +441,8 @@ class LiveTranslateApp:
             self._target_language = settings["target_language"]
             if self._overlay:
                 self._overlay.set_target_language(self._target_language)
-        if "timeout" in settings and self._translator:
-            self._translator.set_timeout(settings["timeout"])
+        if "timeout" in settings and (translator := self._translator):
+            translator.set_timeout(settings["timeout"])
         if any(k.startswith("transcript_") or k == "auto_save_transcript" for k in settings):
             self._transcript.configure(settings)
 
@@ -614,20 +604,25 @@ class LiveTranslateApp:
     def _on_target_language_changed(self, lang: str):
         self._target_language = lang
         log.info(f"Target language: {lang}")
-        if self._translator:
-            self._translator.set_target_language(lang)
+        translator = self._translator
+        if translator:
+            translator.set_target_language(lang)
         if self._panel:
             self._panel.set_target_language(lang)
 
     def _on_model_changed(self, model_config: dict):
-        self._model_gen += 1
         local_id = model_config.get("local")
-        self._active_local = local_id
-        if not local_id:
-            self._local_server.stop()
-            self._apply_model(model_config)
-            return
-        gen = self._model_gen
+        with self._model_lock:
+            old, self._translator = self._translator, None
+            self._model_gen += 1
+            gen = self._model_gen
+            self._active_local = local_id
+            if old is not None:
+                old.close()
+            if not local_id:
+                self._local_server.stop()
+                self._apply_model(model_config)
+                return
         if self._overlay:
             self._overlay.notify(t("local_mt_starting"), model_config.get("name", local_id), True)
 
@@ -635,6 +630,12 @@ class LiveTranslateApp:
             try:
                 self._local_server.start(local_id)
                 cfg = dict(model_config, api_base=self._local_server.base_url)
+                with self._model_lock:
+                    if gen != self._model_gen:
+                        if not self._active_local:
+                            self._local_server.stop()
+                        return
+                    self._apply_model(cfg)
             except Exception as e:
                 if gen != self._model_gen:
                     return
@@ -642,11 +643,6 @@ class LiveTranslateApp:
                 if self._overlay:
                     self._overlay.notify(t("local_mt_failed"), str(e)[-300:], False)
                 return
-            if gen != self._model_gen:
-                if not self._active_local:
-                    self._local_server.stop()
-                return
-            self._apply_model(cfg)
             if self._overlay:
                 self._overlay.notify(t("local_mt_ready"), model_config.get("name", local_id), True)
 
@@ -1329,12 +1325,16 @@ class LiveTranslateApp:
                 self._compute_cost(),
             )
 
-    def _translate_async(self, msg_id, text, source_lang, extra_langs=None):
+    def _translate_async(self, msg_id, text, source_lang, extra_langs=None, translator=_NO_PENDING):
+        if translator is _NO_PENDING:
+            translator = self._translator
+        if translator is None or translator is not self._translator:
+            self._show_translate_error(msg_id, "", text)
+            return
         try:
             tl_start = time.perf_counter()
             translated = None
             stable = self._stable_subtitles
-            translator = self._translator
             for partial in translator.translate_iter(text, source_lang):
                 translated = partial
                 if stable:
@@ -1371,7 +1371,7 @@ class LiveTranslateApp:
                         msg_id, self._target_language, translated
                     )
                 if extra_langs:
-                    self._translate_extra_langs(msg_id, text, source_lang, extra_langs)
+                    self._translate_extra_langs(msg_id, text, source_lang, extra_langs, translator)
                 if stable:
                     self._subwin.upsert_original(msg_id, text)
             if translated:
@@ -1422,11 +1422,16 @@ class LiveTranslateApp:
         if self._stable_subtitles and original:
             self._publish_obs({"type": "upsert", "id": msg_id, "original": original})
 
-    def _translate_extra_langs(self, msg_id, text, source_lang, extra_langs):
+    def _translate_extra_langs(self, msg_id, text, source_lang, extra_langs, selected):
         from concurrent.futures import as_completed
 
+        if selected is not self._translator:
+            return
+
         def _do_translate(lang):
-            translator = self._translator.with_target_language(lang)
+            if selected is not self._translator:
+                return lang, None
+            translator = selected.with_target_language(lang)
             return lang, translator.translate(text, source_lang)
 
         futures = []
@@ -1524,9 +1529,13 @@ class LiveTranslateApp:
             f"asr_calls={self._mem_asr_call_count} outputs={self._asr_count}"
         )
         self._shutdown_asr_worker()
-        self._model_gen += 1
-        self._active_local = None
-        self._local_server.stop()
+        with self._model_lock:
+            self._model_gen += 1
+            self._active_local = None
+            if self._translator is not None:
+                self._translator.close()
+                self._translator = None
+            self._local_server.stop()
         log.info("Pipeline stopped")
 
     def pause(self):
@@ -1578,6 +1587,8 @@ class LiveTranslateApp:
 
     def _emit_message(self, original_text: str, source_lang: str, asr_ms: float, interim: bool = False,
                       duration: float = 0.0):
+        # Bind all languages to the provider selected at recognition time.
+        translator = self._translator
         asr_lang_setting = self._panel.get_settings().get("asr_language", "auto") if self._panel else "auto"
         # "auto" as a source language always passes: diarized GGUF results (and
         # some backends) report it when no detected language is available, and
@@ -1611,9 +1622,13 @@ class LiveTranslateApp:
         extra_langs = subwin.get_target_languages() - {target_lang, source_lang} if subwin else set()
 
         if source_lang != target_lang:
+            if translator is None:
+                self._show_translate_error(msg_id, "", original_text)
+                self._push_stats()
+                return
             try:
                 self._tl_executor.submit(
-                    self._translate_async, msg_id, original_text, source_lang, extra_langs or None
+                    self._translate_async, msg_id, original_text, source_lang, extra_langs or None, translator
                 )
             except RuntimeError:
                 log.warning("Translation executor shut down, skipping")
@@ -1626,10 +1641,10 @@ class LiveTranslateApp:
         self._push_stats()
         if subwin and not subwin.shows_original():
             subwin.update_translation(msg_id, source_lang, original_text)
-        if subwin and extra_langs:
+        if subwin and extra_langs and translator is not None:
             try:
                 self._tl_executor.submit(
-                    self._translate_extra_langs, msg_id, original_text, source_lang, extra_langs
+                    self._translate_extra_langs, msg_id, original_text, source_lang, extra_langs, translator
                 )
             except RuntimeError:
                 pass
@@ -2446,7 +2461,7 @@ def main():
         _m = _models[_active_idx]
         _model_info = f"{_m.get('name', '?')} ({_m.get('model', '?')})"
     else:
-        _model_info = f"{config['translation']['model']} (default)"
+        _model_info = "none"
     if _asr_eng == "funasr":
         log.info(
             f"Config loaded: ASR={_asr_eng}/{_funasr_model}, "
@@ -2596,6 +2611,11 @@ def main():
     live_trans.set_panel(panel)
 
     def _deferred_init():
+        # Start the saved translator before ASR enters its nested event loop.
+        active_model = panel.get_active_model()
+        if active_model:
+            live_trans._target_language = panel.get_settings().get("target_language", "zh")
+            live_trans._on_model_changed(active_model)
         panel._apply_settings()
         if asr_migrated:
             overlay.notify(t("asr_migrated_title"), t("asr_migrated_body"), True)
@@ -2609,9 +2629,6 @@ def main():
         style = panel.get_settings().get("style")
         if style:
             overlay.apply_style(style)
-        active_model = panel.get_active_model()
-        if active_model:
-            live_trans._on_model_changed(active_model)
         live_trans.apply_obs_settings(panel.get_settings().get("subtitle_mode") or {})
         # The first ASR load waits in a nested event loop inside _apply_settings; a modal
         # dialog opened before it returns would keep the pipeline from activating.
@@ -2715,9 +2732,12 @@ def main():
     def _save_subwin_state():
         sm = dict(panel.get_settings().get("subtitle_mode") or {})
         sm["enabled"] = subwin.isVisible()
-        pos = subwin.pos()
+        pos = subwin.saved_position()
         sm["window_x"] = pos.x()
         sm["window_y"] = pos.y()
+        subwin._settings["window_x"] = pos.x()
+        subwin._settings["window_y"] = pos.y()
+        panel.update_subtitle_position(pos.x(), pos.y())
         panel.update_settings({"subtitle_mode": sm})
 
     _subwin_notified = [False]
