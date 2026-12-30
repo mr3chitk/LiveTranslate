@@ -361,7 +361,7 @@ def test_stream_completed_redispatch_never_duplicates_tentative():
     from PySide6.QtWidgets import QApplication
     from subtitle_window import SubtitleWindow
 
-    qapp = QApplication.instance() or QApplication([])
+    qapp = QApplication.instance() or QApplication([])  # noqa: F841  (kept for the app it creates)
     win = SubtitleWindow({
         "auto_hide_timeout": 0,
         "sentences": 1,

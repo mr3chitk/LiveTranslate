@@ -1300,7 +1300,7 @@ class LiveTranslateApp:
     def _log_mem_periodic(self):
         snap = self._mem_snapshot()
         total_delta = snap["rss"] - self._mem_baseline_mb
-        log.info(
+        log.debug(
             f"MEM[tick] RSS={snap['rss']:.1f}MB ({total_delta:+.1f} since start) "
             f"worker_rss={snap['worker_rss']:.0f}MB "
             f"GPU(main alloc/reserved)={snap['gpu_alloc']:.0f}/{snap['gpu_reserved']:.0f}MB "
@@ -1671,7 +1671,8 @@ class LiveTranslateApp:
         # 25 chars when it has a Japanese enumeration comma or lang == "ja", else 60.
         # 10 chars when it has a Japanese enumeration EOS (better for streaming)
         min_len = 25 if any(c == '、' for c in text) or lang == "ja" else 60
-        if any(c == '。' for c in text): min_len = 10
+        if any(c == '。' for c in text):
+            min_len = 10
         if len(text) > min_len:
             for i in range(len(text) - 8, 5, -1):
                 if text[i] in _STREAM_SENTENCE_ENDS:
