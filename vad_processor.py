@@ -104,7 +104,7 @@ class VADProcessor:
     default for backward compatibility.
     """
 
-    _FIRERED_INPUT_SCALER = 32767 / 2  # HACK: smaller custom rescaling + lower threshold
+    _FIRERED_INPUT_SCALER = 32767
 
     def __init__(
         self,
