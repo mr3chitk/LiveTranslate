@@ -779,8 +779,8 @@ class GGUFEngine:
             "language_name": detected_lang,
         }
 
-    def limit_repeated_substrings(self, text: str, trigger_len: int = 256,
-                                  substr_cap_len: int = 64) -> str:
+    def limit_repeated_substrings(self, text: str, trigger_len: int = 128,
+                                  substr_cap_len: int = 32) -> str:
         """Temporarily dedupe cohere_v2"""
         if len(text) < trigger_len:
             return text
