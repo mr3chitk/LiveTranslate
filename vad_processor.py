@@ -151,10 +151,11 @@ class VADProcessor:
         self._fixed_silence_dur = 0.8
         self._silence_limit = self._seconds_to_chunks(0.8)
 
-        # (buffer_seconds, silence_multiplier): longer buffers split on shorter pauses.
+        # (buffer_seconds, silence_multiplier) control points, sorted by buffer_seconds.
+        # Longer buffers split on shorter pauses; the multiplier is interpolated
+        # linearly between neighbouring points (clamped outside the first/last point).
         self._progressive_tiers = [
             (3.0, 1.0),
-            (6.0, 0.5),
             (10.0, 0.25),
         ]
 
@@ -396,13 +397,31 @@ class VADProcessor:
             return self._energy_confidence(audio_chunk)
         return 1.0
 
+    def _get_silence_multiplier(self, buf_seconds: float) -> float:
+        """Silence multiplier, linearly interpolated between control points.
+
+        Clamped to the first/last multiplier outside the control-point range, so the
+        mapping is continuous everywhere (no step jumps at tier boundaries).
+        """
+        tiers = self._progressive_tiers
+        if not tiers:
+            return 1.0
+        if buf_seconds <= tiers[0][0]:
+            return tiers[0][1]
+        if buf_seconds >= tiers[-1][0]:
+            return tiers[-1][1]
+        for (x0, y0), (x1, y1) in zip(tiers, tiers[1:]):
+            if x0 <= buf_seconds <= x1:
+                span = x1 - x0
+                if span <= 0:
+                    return y1
+                t = (buf_seconds - x0) / span
+                return y0 + (y1 - y0) * t
+        return tiers[-1][1]
+
     def _get_effective_silence_limit(self) -> int:
         buf_seconds = self._speech_samples / self.sample_rate
-        multiplier = 1.0
-        for tier_sec, tier_mult in self._progressive_tiers:
-            if buf_seconds < tier_sec:
-                break
-            multiplier = tier_mult
+        multiplier = self._get_silence_multiplier(buf_seconds)
         effective = max(1, round(self._silence_limit * multiplier))
         return effective
 
