@@ -840,7 +840,11 @@ class LiveTranslateApp:
             "config": worker_config,
             "display_name": display_name,
             "device_label": (
-                remote_asr_url if engine_type == "remote-whisper" else device
+                remote_asr_url
+                if engine_type == "remote-whisper"
+                # GGUF backends run on Vulkan regardless of the selected device.
+                else "gpu" if str(engine_type or "").startswith("gguf")
+                else device
             ),
         }
 
@@ -876,6 +880,7 @@ class LiveTranslateApp:
                 "device_label": (
                     (old_config or {}).get("remote_asr_url")
                     if self._asr_type == "remote-whisper"
+                    else "gpu" if str(self._asr_type or "").startswith("gguf")
                     else self._asr_device
                 ),
             }
