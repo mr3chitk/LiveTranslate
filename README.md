@@ -3,8 +3,7 @@
   - Streaming pass is after VAD filter!
   - Recommended model are cohere2/haas-ja-1.5. Select it via setting panel. Dev configs in asr_gguf.py.
   - Recommended local translator is plamo-3,30b MOE,HyMT3,Nemotron e4b. If you have low prefill, reduce context_window to 0.
-- FireredVAD (to handle noisy enviroments)
-  - Current FireredVAD has a custom scaler (VADProcessor._FIRERED_INPUT_SCALER), reduce if you want better noise cancellation.
+- FireredVAD (has lower miss rate in noisy enviroments, compared to old silero versions)
   - If you use FireredVAD, better change chunk_duration: 0.025 in config.yaml (native chunk).
   - For model with safe boundary like haas-ja-1.5, you can use energy VAD.
 - Add back scripts to let you install and run app directly from source with python.

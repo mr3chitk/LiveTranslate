@@ -260,7 +260,7 @@ ASR_DISPLAY_NAMES = {
 }
 
 _MODEL_SIZE_BYTES = {
-    "silero-vad": 2_000_000,
+    "silero-vad": 2_204_103,
     "sensevoice": 940_000_000,
     "funasr-nano": 1_050_000_000,
     "funasr-mlt-nano": 1_050_000_000,
@@ -481,12 +481,12 @@ def silero_onnx_path() -> Path:
     return MODELS_DIR / "vad" / "silero_vad.onnx"
 
 
-SILERO_ONNX_SIZE = 2327524
-SILERO_ONNX_SHA256 = "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
+SILERO_ONNX_SIZE = 2204103
+SILERO_ONNX_SHA256 = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
 
 
 def _silero_onnx_ready(path: Path | None = None) -> bool:
-    """Same Silero release (v6.2.1) as the silero-vad package, so onnx and torch scores match."""
+    """Same Silero release (v6.3) as the silero-vad package, so onnx and torch scores match."""
     path = path or silero_onnx_path()
     try:
         return path.is_file() and path.stat().st_size == SILERO_ONNX_SIZE
@@ -805,10 +805,10 @@ def _github_release_sources(asset: str) -> list[str]:
 def _silero_onnx_sources() -> list[str]:
     from local_mt import GITHUB_MIRROR_PREFIXES
 
+    # Only hosts carrying the pinned release: any other build fails the sha256 check.
     origins = [
-        "https://github.com/snakers4/silero-vad/raw/v6.2.1/src/silero_vad/data/silero_vad.onnx",
-        "https://cdn.jsdelivr.net/gh/snakers4/silero-vad@v6.2.1/src/silero_vad/data/silero_vad.onnx",
-        f"{_GITHUB_ASR_RELEASE}silero_vad.onnx",
+        "https://github.com/snakers4/silero-vad/raw/v6.3/src/silero_vad/data/silero_vad.onnx",
+        "https://cdn.jsdelivr.net/gh/snakers4/silero-vad@v6.3/src/silero_vad/data/silero_vad.onnx",
     ]
     sources = []
     for origin in origins:

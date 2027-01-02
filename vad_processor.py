@@ -144,7 +144,7 @@ class VADProcessor:
         self._was_trimmed = False
 
         # Keeps onset consonants that precede the VAD trigger.
-        self._pre_speech_chunks = 5 + 10 # HACK: pad extra for silent consonants
+        self._pre_speech_chunks = 5
         self._pre_buffer = collections.deque(maxlen=self._pre_speech_chunks)
 
         self._silence_mode = "auto"
@@ -365,7 +365,10 @@ class VADProcessor:
             chunk = audio_chunk
             if len(chunk) < window_size:
                 chunk = np.pad(chunk, (0, window_size - len(chunk)))
-            pcm = (chunk.astype(np.float32) * self._FIRERED_INPUT_SCALER).astype(np.int16)
+            # Clip first: the loopback+mic mix can exceed [-1, 1]; an unclipped
+            # int16 cast wraps around (e.g. 1.2 -> -26216), corrupting the PCM.
+            clamped = np.clip(chunk.astype(np.float32), -1.0, 1.0)
+            pcm = np.rint(clamped * self._FIRERED_INPUT_SCALER).astype(np.int16)
             frame_results = self._firered_vad.detect_chunk(pcm)
             if not frame_results:
                 return 0.0
